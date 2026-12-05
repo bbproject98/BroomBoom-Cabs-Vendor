@@ -115,6 +115,9 @@ interface DashboardOrder {
   planTier?: string;
   bookingType?: string;
   bookingTypeLabel?: string;
+  driverAssignedAt?: string | null;
+  assignmentDeadline?: string | null;
+  cancellationFee?: number;
   inclusionsMatched?: string;
   totalFare: number;
   vendorPayout: number;
@@ -243,6 +246,19 @@ function VendorDashboardContent() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [isBlocked, setIsBlocked] = useState(false);
+  const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
+  const [fleetVehicles, setFleetVehicles] = useState<any[]>([]);
+  const [fleetDrivers, setFleetDrivers] = useState<any[]>([]);
+  const [assignSelection, setAssignSelection] = useState<
+    Record<string, { vehicleNumber: string; driverName: string; driverPhone: string }>
+  >({});
+  const [assigningOrderId, setAssigningOrderId] = useState<string | null>(null);
+  const [vendorRating, setVendorRating] = useState<number>(5.0);
+  const [cancelModalOrder, setCancelModalOrder] = useState<any | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [isCancellingOrder, setIsCancellingOrder] = useState(false);
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
 
   // Raise Ticket Modal state
   const [showTicketModal, setShowTicketModal] = useState(false);
@@ -547,6 +563,9 @@ function VendorDashboardContent() {
     if (Array.isArray(w.transactions)) {
       setWalletTransactions(w.transactions);
     }
+    if (typeof w.rating === "number") {
+      setVendorRating(w.rating);
+    }
   }, []);
 
   const fetchLiveWallet = useCallback(async () => {
@@ -570,9 +589,39 @@ function VendorDashboardContent() {
   }, [amountDueToZero]);
 
   // Orders Action Handlers
-  const handleAcceptOrder = async (orderId: string, proposedPrice?: number) => {
+  const handleAcceptOrder = async (
+    orderId: string,
+    proposedPrice?: number,
+    advanceAmount?: number
+  ) => {
     try {
       const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
+      if (advanceAmount && advanceAmount > 0) {
+        const payRes = await fetch("/api/payment/create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            orderType: "booking_advance",
+            customAmount: advanceAmount,
+            bookingId: orderId,
+            proposedPrice: proposedPrice || "",
+            applicationId: vId,
+            fullName: profile?.vendorName || sessionUser?.vendorName || "Valued Partner",
+            mobile: profile?.vendorMobile || sessionUser?.vendorMobile || "9999999999",
+            email: profile?.vendorEmail || sessionUser?.vendorEmail || "support@broomboomcabs.com",
+            city: profile?.city || "India",
+          }),
+        });
+        const payData = await payRes.json();
+        if (payRes.ok && payData.success && payData.paymentSessionId && typeof window !== "undefined" && (window as any).Cashfree) {
+          const cashfree = (window as any).Cashfree({ mode: payData.mode || "sandbox" });
+          cashfree.checkout({
+            paymentSessionId: payData.paymentSessionId,
+            redirectTarget: "_self",
+          });
+          return;
+        }
+      }
       const res = await fetch("/api/vendor/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -617,13 +666,7 @@ function VendorDashboardContent() {
                 status: "active",
                 vendorPayout: proposedPrice && proposedPrice > 0 ? proposedPrice : ord.vendorPayout,
                 dispatchTime: "Accepted just now",
-                assignedDriver: {
-                  name: "Raju Karmakar",
-                  phone: "+91 91234 56780",
-                  vehicleNumber: "WB-02-AK-4921",
-                  liveStatus: "Driver dispatched & en route to pickup (ETA 4 mins)",
-                  startOtp: "6814",
-                },
+                ...(data.order || {}),
               };
             }
             return ord;
@@ -632,7 +675,7 @@ function VendorDashboardContent() {
         setOrdersTab("active");
         setOrderActionNotice({
           type: "success",
-          message: data.message || `Booking ${orderId} accepted successfully! Driver Raju Karmakar dispatched.`,
+          message: `Order ${orderId} confirmed! Please assign a car and driver below and submit.`,
         });
         fetchLiveOrders();
         fetchLiveWallet();
@@ -700,6 +743,17 @@ function VendorDashboardContent() {
         }),
       });
       const data = await res.json();
+      if (res.status === 403 || data.blocked || data.code === "SUBSCRIPTION_BLOCKED") {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("bb_vendor_session");
+        }
+        setIsBlocked(true);
+        setBlockedMessage(
+          data.error ||
+            "Your subscription is blocked. You cannot enter the vendor dashboard. Please contact Admin Support."
+        );
+        return;
+      }
       if (data.success) {
         setOrdersList((prev) =>
           prev.map((o) =>
@@ -882,6 +936,81 @@ function VendorDashboardContent() {
     }
   }, [searchParams]);
 
+  const [reopenBookingId, setReopenBookingId] = useState<string | null>(null);
+
+  // Re-open the Booking Response Details modal when redirected back after failed/cancelled Cashfree payment
+  useEffect(() => {
+    if (reopenBookingId && ordersList.length > 0) {
+      const targetOrder = ordersList.find(
+        (o) => o.id === reopenBookingId || o.bookingId === reopenBookingId
+      );
+      if (targetOrder) {
+        setActiveTab("orders");
+        setOrdersTab("incoming");
+        setResponseModalMode("confirm");
+        setSelectedResponseOrder(targetOrder);
+        setReopenBookingId(null);
+      }
+    }
+  }, [reopenBookingId, ordersList]);
+
+  // Verify Cashfree advance payment and confirm booking only if PAID
+  useEffect(() => {
+    const bp = searchParams.get("booking_payment");
+    const bId = searchParams.get("bookingId");
+    const orderIdParam = searchParams.get("order_id");
+    const pPrice = searchParams.get("proposedPrice");
+    if ((bp === "verify" || bp === "success") && bId && sessionUser) {
+      const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
+      const tierStr = (plan?.tier || sessionUser?.currentPlan || "gold").toLowerCase();
+      const parsedPrice = pPrice ? Number(pPrice) : undefined;
+      fetch("/api/vendor/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "accept",
+          bookingId: bId,
+          vendorId: vId,
+          planTier: tierStr,
+          proposedPrice: parsedPrice,
+          driverInfo: {
+            proposedPrice: parsedPrice,
+            planTier: tierStr,
+            paidViaCashfree: true,
+            cashfreeOrderId: orderIdParam || undefined,
+          },
+        }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.success) {
+            setOrdersTab("active");
+            setOrderActionNotice({
+              type: "success",
+              message: `Advance paid via Cashfree! Booking ${bId} is now in Confirm Order. Please assign Car & Driver within 15 mins.`,
+            });
+            fetchLiveOrders();
+          } else {
+            setActiveTab("orders");
+            setOrdersTab("incoming");
+            setReopenBookingId(bId);
+            setOrderActionNotice({
+              type: "info",
+              message:
+                d.error ||
+                `Payment was cancelled or failed for Booking ${bId}. Please pay to confirm.`,
+            });
+          }
+        })
+        .catch(() => {
+          setActiveTab("orders");
+          setOrdersTab("incoming");
+          setReopenBookingId(bId);
+        });
+      router.replace("/vendor/dashboard?tab=orders");
+    }
+  }, [searchParams, sessionUser]);
+
   // Auto-switch to profile and refresh data if returning from Cashfree upgrade payment
   useEffect(() => {
     const upgradeStatus = searchParams.get("upgrade");
@@ -920,6 +1049,17 @@ function VendorDashboardContent() {
         )}&mobile=${encodeURIComponent(sessionUser.vendorMobile || "")}`
       );
       const data = await res.json();
+      if (res.status === 403 || data.blocked || data.code === "SUBSCRIPTION_BLOCKED") {
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("bb_vendor_session");
+        }
+        setIsBlocked(true);
+        setBlockedMessage(
+          data.error ||
+            "Your subscription is blocked. You cannot enter the vendor dashboard. Please contact Admin Support."
+        );
+        return;
+      }
       if (data.success) {
         setProfile(data.profile);
         setPlan(data.plan);
@@ -953,8 +1093,118 @@ function VendorDashboardContent() {
   }, [sessionUser]);
 
   useEffect(() => {
+    const timer = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleConfirmCancelOrder = async () => {
+    if (!cancelModalOrder || !cancelReason.trim()) return;
+    try {
+      setIsCancellingOrder(true);
+      const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
+      const res = await fetch("/api/vendor/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "cancel",
+          bookingId: cancelModalOrder.id,
+          vendorId: vId,
+          reason: cancelReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (data.wallet) applyWalletState(data.wallet);
+        setOrdersList((prev) => prev.filter((o) => o.id !== cancelModalOrder.id));
+        setOrderActionNotice({
+          type: "info",
+          message: data.message || "Booking cancelled. Clear due balance to ₹0 before next booking.",
+        });
+        setCancelModalOrder(null);
+        setCancelReason("");
+      }
+    } catch (err) {
+      console.error("[CANCEL ORDER ERROR]", err);
+    } finally {
+      setIsCancellingOrder(false);
+    }
+  };
+
+  const handleAssignCarDriver = async (orderId: string) => {
+    const sel = assignSelection[orderId];
+    if (!sel?.vehicleNumber || !sel?.driverName) {
+      setOrderActionNotice({
+        type: "info",
+        message: "Please select both a Car and a Driver before submitting.",
+      });
+      return;
+    }
+    try {
+      setAssigningOrderId(orderId);
+      const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
+      const res = await fetch("/api/vendor/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "accept",
+          bookingId: orderId,
+          vendorId: vId,
+          planTier: currentTier,
+          driverInfo: {
+            name: sel.driverName,
+            phone: sel.driverPhone || "+91 91234 56780",
+            vehicleNumber: sel.vehicleNumber,
+            planTier: currentTier,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setOrdersList((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  assignedDriver: {
+                    ...(o.assignedDriver || {}),
+                    name: sel.driverName,
+                    phone: sel.driverPhone || o.assignedDriver?.phone || "+91 91234 56780",
+                    vehicleNumber: sel.vehicleNumber,
+                    liveStatus: "Car & Driver Assigned",
+                  },
+                }
+              : o
+          )
+        );
+        setOrderActionNotice({
+          type: "success",
+          message: `Car (${sel.vehicleNumber}) & Driver (${sel.driverName}) assigned to order ${orderId}!`,
+        });
+      }
+    } catch (err) {
+      console.error("[ASSIGN CAR DRIVER ERROR]", err);
+    } finally {
+      setAssigningOrderId(null);
+    }
+  };
+
+  useEffect(() => {
     if (sessionUser) {
       fetchDashboardData();
+      const vId = sessionUser.applicationId || "BB-VENDOR-2026-5058";
+      const tier = sessionUser.currentPlan || "gold";
+      fetch(`/api/vendor/vehicles?vendorId=${encodeURIComponent(vId)}&planTier=${encodeURIComponent(tier)}`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.success && Array.isArray(d.vehicles)) setFleetVehicles(d.vehicles);
+        })
+        .catch(() => {});
+      fetch(`/api/vendor/drivers?vendorId=${encodeURIComponent(vId)}`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.success && Array.isArray(d.drivers)) setFleetDrivers(d.drivers);
+        })
+        .catch(() => {});
     }
   }, [sessionUser, fetchDashboardData]);
   // Fetch live orders for this vendor based on plan tier and registered pincode
@@ -1194,6 +1444,42 @@ function VendorDashboardContent() {
       setPayingTicketId(null);
     }
   };
+
+  if (isBlocked) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl p-8 shadow-2xl border-2 border-rose-500 text-center space-y-5">
+          <div className="w-16 h-16 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <span className="inline-block bg-rose-100 text-rose-800 text-[10px] font-black uppercase tracking-wider px-3 py-1 rounded-full">
+              Subscription Blocked
+            </span>
+            <h2 className="text-2xl font-black text-slate-950">Dashboard Access Restricted</h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {blockedMessage ||
+                "Your subscription is blocked. You cannot enter the vendor dashboard. Please contact Admin Support."}
+            </p>
+          </div>
+          <div className="pt-2 flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  localStorage.removeItem("bb_vendor_session");
+                }
+                router.push("/vendor/login");
+              }}
+              className="w-full py-3 rounded-xl bg-slate-950 hover:bg-slate-800 text-amber-400 font-black text-xs uppercase tracking-wider cursor-pointer transition-colors"
+            >
+              Back to Vendor Login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading || !sessionUser) {
     return (
@@ -2140,7 +2426,7 @@ function VendorDashboardContent() {
                 : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
             }`}
           >
-            <span>Incoming Requests</span>
+            <span>New Order</span>
             <span className="bg-slate-950 text-amber-400 text-[10px] font-black px-2 py-0.5 rounded-full">
               {incomingOrders.length}
             </span>
@@ -2155,24 +2441,9 @@ function VendorDashboardContent() {
                 : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
             }`}
           >
-            <span>Active In-Progress</span>
+            <span>Confirm Order</span>
             <span className="bg-emerald-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full">
               {activeOrders.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setOrdersTab("completed")}
-            className={`px-4 py-2.5 rounded-2xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 ${
-              ordersTab === "completed"
-                ? "bg-amber-500 text-slate-950 shadow-xs"
-                : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
-            }`}
-          >
-            <span>Completed Today</span>
-            <span className="bg-slate-200 text-slate-700 text-[10px] font-black px-2 py-0.5 rounded-full">
-              {completedOrders.length}
             </span>
           </button>
         </div>
@@ -2194,6 +2465,7 @@ function VendorDashboardContent() {
                   key={order.id}
                   order={order}
                   vendorPincode={profile?.pincode}
+                  planTier={currentTier}
                   walletLocked={mustPayToZero}
                   onOpenDetails={(ord, mode) => {
                     setResponseModalMode(mode);
@@ -2205,15 +2477,15 @@ function VendorDashboardContent() {
           </div>
         )}
 
-        {/* Tab 2: Active In-Progress Rides */}
+        {/* Tab 2: Confirm Order (Assign Car & Driver and Submit) */}
         {ordersTab === "active" && (
           <div className="space-y-4">
             {activeOrders.length === 0 ? (
               <div className="bg-white rounded-3xl p-10 text-center border border-slate-200 shadow-sm space-y-2">
                 <Car className="w-10 h-10 text-slate-300 mx-auto" />
-                <h4 className="text-base font-black text-slate-900">No Active Trips In Progress</h4>
+                <h4 className="text-base font-black text-slate-900">No Confirmed Orders Yet</h4>
                 <p className="text-xs text-slate-500">
-                  When you accept bookings from the Incoming tab, they appear here while in transit.
+                  Once you accept a booking from New Order, it moves here so you can assign a car and driver. Completed rides go to Ride History.
                 </p>
               </div>
             ) : (
@@ -2233,11 +2505,29 @@ function VendorDashboardContent() {
                       </span>
                     </div>
 
-                    <div className="text-right">
-                      <span className="text-[10px] text-slate-400 font-bold uppercase block">Start OTP</span>
-                      <span className="font-mono text-sm font-black text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                        {order.assignedDriver?.startOtp || "4921"}
-                      </span>
+                    <div className="text-right flex items-center gap-3">
+                      {!order.driverAssignedAt && order.assignmentDeadline && (
+                        <div>
+                          <span className="text-[10px] text-rose-600 font-bold uppercase block">Assign Within</span>
+                          <span className="font-mono text-xs font-black text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                            {(() => {
+                              const remSec = Math.max(
+                                0,
+                                Math.floor((new Date(order.assignmentDeadline).getTime() - nowTs) / 1000)
+                              );
+                              const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+                              const ss = String(remSec % 60).padStart(2, "0");
+                              return `${mm}:${ss}`;
+                            })()}
+                          </span>
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block">Start OTP</span>
+                        <span className="font-mono text-sm font-black text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                          {order.assignedDriver?.startOtp || "4921"}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -2255,12 +2545,74 @@ function VendorDashboardContent() {
                     <div className="bg-emerald-50/60 p-4 rounded-2xl border border-emerald-200 space-y-2">
                       <span className="text-[10px] font-bold text-emerald-800 uppercase block">Assigned Fleet Driver</span>
                       <p className="font-black text-slate-900 text-sm">
-                        {order.assignedDriver?.name} ({order.assignedDriver?.vehicleNumber})
+                        {order.assignedDriver?.name || "Not assigned yet"} {order.assignedDriver?.vehicleNumber ? `(${order.assignedDriver.vehicleNumber})` : ""}
                       </p>
-                      <p className="text-slate-600 font-medium">Contact: {order.assignedDriver?.phone}</p>
+                      <p className="text-slate-600 font-medium">Contact: {order.assignedDriver?.phone || "-"}</p>
                       <p className="text-[11px] text-emerald-800 font-bold flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" /> {order.assignedDriver?.liveStatus}
+                        <Clock className="w-3.5 h-3.5" /> {order.assignedDriver?.liveStatus || "Awaiting Car & Driver Assignment"}
                       </p>
+                    </div>
+                  </div>
+
+                  {/* Assign Car & Driver Form */}
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+                    <span className="text-[11px] font-black text-amber-950 uppercase tracking-wider block">
+                      Assign Car &amp; Driver
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <select
+                        value={assignSelection[order.id]?.vehicleNumber ?? order.assignedDriver?.vehicleNumber ?? ""}
+                        onChange={(e) =>
+                          setAssignSelection((prev) => ({
+                            ...prev,
+                            [order.id]: {
+                              vehicleNumber: e.target.value,
+                              driverName: prev[order.id]?.driverName ?? order.assignedDriver?.name ?? "",
+                              driverPhone: prev[order.id]?.driverPhone ?? order.assignedDriver?.phone ?? "",
+                            },
+                          }))
+                        }
+                        className="px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="">Select Attached Car</option>
+                        {fleetVehicles.map((v: any) => (
+                          <option key={v.id} value={v.vehicleNumber}>
+                            {v.vehicleNumber} — {v.vehicleModel}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={assignSelection[order.id]?.driverName ?? order.assignedDriver?.name ?? ""}
+                        onChange={(e) => {
+                          const drv = fleetDrivers.find((d: any) => d.name === e.target.value);
+                          setAssignSelection((prev) => ({
+                            ...prev,
+                            [order.id]: {
+                              vehicleNumber: prev[order.id]?.vehicleNumber ?? order.assignedDriver?.vehicleNumber ?? "",
+                              driverName: e.target.value,
+                              driverPhone: drv?.phone || prev[order.id]?.driverPhone || "",
+                            },
+                          }));
+                        }}
+                        className="px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="">Select Driver</option>
+                        {fleetDrivers.map((d: any) => (
+                          <option key={d.id} value={d.name}>
+                            {d.name} ({d.phone})
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={assigningOrderId === order.id}
+                        onClick={() => handleAssignCarDriver(order.id)}
+                        className="bg-slate-950 hover:bg-slate-800 text-amber-400 font-black text-xs px-4 py-2 rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {assigningOrderId === order.id ? "Submitting..." : "Submit Assignment"}
+                      </button>
                     </div>
                   </div>
 
@@ -2270,14 +2622,26 @@ function VendorDashboardContent() {
                       <strong className="text-emerald-950 font-black text-sm">₹{order.vendorPayout}</strong>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCompleteOrder(order.id)}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Mark Trip Completed &amp; Settle</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelReason("");
+                          setCancelModalOrder(order);
+                        }}
+                        className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-black text-xs px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
+                      >
+                        Cancel Booking
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCompleteOrder(order.id)}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs px-5 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Mark Trip Completed &amp; Settle</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))
@@ -4321,6 +4685,68 @@ function VendorDashboardContent() {
           openPayToZeroModal(due);
         }}
       />
+
+      {/* MODAL 6: CANCEL CONFIRMED ORDER MODAL */}
+      {cancelModalOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border-2 border-rose-300 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full">
+                  Confirm Cancellation
+                </span>
+                <h3 className="text-lg font-black text-slate-950 mt-1">
+                  Cancel Booking #{cancelModalOrder.id}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelModalOrder(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs text-rose-900 space-y-1">
+              <p className="font-bold">
+                Cancellation Fee: ₹{cancelModalOrder.cancellationFee ?? 300}
+              </p>
+              <p>
+                This amount will be deducted from your wallet (must be paid back to ₹0 before receiving next bookings) and your profile rating (★ {vendorRating.toFixed(1)}) will decrease.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-black text-slate-700 mb-1">
+                Reason for Cancellation <span className="text-rose-600">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Enter valid reason for cancelling this confirmed booking..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 focus:outline-none focus:border-rose-400"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCancelModalOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Keep Booking
+              </button>
+              <button
+                type="button"
+                disabled={isCancellingOrder || !cancelReason.trim()}
+                onClick={handleConfirmCancelOrder}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+              >
+                {isCancellingOrder ? "Cancelling..." : "Confirm Cancel"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer */}
       <footer className="text-center text-xs text-slate-400 py-6 border-t border-slate-200 mt-12">

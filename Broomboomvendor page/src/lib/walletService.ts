@@ -26,6 +26,7 @@ export interface VendorWalletState {
   amountDueToZero: number;
   mustPayToZero: boolean;
   totalSettled: number;
+  rating: number;
   transactions: WalletTransactionRecord[];
 }
 
@@ -75,8 +76,13 @@ export async function ensureWalletTables(): Promise<void> {
         balance NUMERIC DEFAULT 0,
         unsettled_bookings_count INTEGER DEFAULT 0,
         total_settled NUMERIC DEFAULT 0,
+        rating NUMERIC DEFAULT 5.0,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
+    `);
+
+    await prisma.$queryRawUnsafe(`
+      ALTER TABLE vendor_wallets ADD COLUMN IF NOT EXISTS rating NUMERIC DEFAULT 5.0;
     `);
 
     await prisma.$queryRawUnsafe(`
@@ -183,27 +189,29 @@ async function ensureVendorWalletRow(vendorId: string): Promise<{
   balance: number;
   unsettledBookingsCount: number;
   totalSettled: number;
+  rating: number;
 }> {
   await ensureWalletTables();
   const normalizedId = vendorId.trim() || "VENDOR";
 
   await prisma.$queryRawUnsafe(
-    `INSERT INTO vendor_wallets (vendor_id, balance, unsettled_bookings_count, total_settled)
-     VALUES ($1, 0, 0, 0)
+    `INSERT INTO vendor_wallets (vendor_id, balance, unsettled_bookings_count, total_settled, rating)
+     VALUES ($1, 0, 0, 0, 5.0)
      ON CONFLICT (vendor_id) DO NOTHING;`,
     normalizedId
   );
 
   const rows: any = await prisma.$queryRawUnsafe(
-    `SELECT balance, unsettled_bookings_count, total_settled FROM vendor_wallets WHERE vendor_id = $1 LIMIT 1;`,
+    `SELECT balance, unsettled_bookings_count, total_settled, COALESCE(rating, 5.0) AS rating FROM vendor_wallets WHERE vendor_id = $1 LIMIT 1;`,
     normalizedId
   );
 
-  const row = rows[0] || { balance: 0, unsettled_bookings_count: 0, total_settled: 0 };
+  const row = rows[0] || { balance: 0, unsettled_bookings_count: 0, total_settled: 0, rating: 5.0 };
   return {
     balance: Math.round(Number(row.balance || 0)),
     unsettledBookingsCount: Number(row.unsettled_bookings_count || 0),
     totalSettled: Math.round(Number(row.total_settled || 0)),
+    rating: Number(Number(row.rating ?? 5.0).toFixed(2)),
   };
 }
 
@@ -217,8 +225,7 @@ export async function getVendorWalletState(vendorId: string): Promise<VendorWall
   );
 
   const amountDueToZero = wallet.balance < 0 ? Math.abs(wallet.balance) : 0;
-  const mustPayToZero =
-    wallet.unsettledBookingsCount >= MAX_UNSETTLED_BOOKINGS && wallet.balance < 0;
+  const mustPayToZero = wallet.balance < 0;
 
   return {
     vendorId: normalizedId,
@@ -229,13 +236,71 @@ export async function getVendorWalletState(vendorId: string): Promise<VendorWall
     amountDueToZero,
     mustPayToZero,
     totalSettled: wallet.totalSettled,
+    rating: wallet.rating,
     transactions: (txnRows || []).map(formatTxnRow),
   };
 }
 
 /**
- * Verifies the vendor has not hit the 2-booking unsettled lock, then records
- * the booking advance debit. Balances stay <= 0 until paid back to ₹0.
+ * Deducts a ₹500 timeout penalty or Admin cancellation fee from the vendor wallet,
+ * locks next bookings until paid back to ₹0, and decreases profile rating.
+ */
+export async function recordPenaltyOrCancellationDebit(params: {
+  vendorId: string;
+  bookingId: string;
+  amount: number;
+  kind: "penalty" | "cancellation";
+  reason: string;
+  ratingDelta?: number;
+}): Promise<VendorWalletState> {
+  const normalizedId = params.vendorId.trim() || "VENDOR";
+  const wallet = await ensureVendorWalletRow(normalizedId);
+  const debit = Math.max(0, Math.round(Number(params.amount) || 0));
+  const newBalance = wallet.balance - debit;
+  const newUnsettledCount = Math.max(MAX_UNSETTLED_BOOKINGS, wallet.unsettledBookingsCount + 1);
+  const delta = params.ratingDelta ?? 0.2;
+  const newRating = Math.max(1.0, Number((wallet.rating - delta).toFixed(2)));
+
+  await prisma.$queryRawUnsafe(
+    `UPDATE vendor_wallets
+     SET balance = $2,
+         unsettled_bookings_count = $3,
+         rating = $4,
+         updated_at = NOW()
+     WHERE vendor_id = $1;`,
+    normalizedId,
+    newBalance,
+    newUnsettledCount,
+    newRating
+  );
+
+  const txnId = `TXN-PEN-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+  const title =
+    params.kind === "penalty"
+      ? `Penalty -₹${debit} (15-Min Assignment Missed #${params.bookingId})`
+      : `Cancellation Fee -₹${debit} (#${params.bookingId})`;
+  const badge = params.kind === "penalty" ? `PENALTY -₹${debit}` : `CANCELLED -₹${debit}`;
+
+  await prisma.$queryRawUnsafe(
+    `INSERT INTO vendor_booking_wallet_ledger (
+      id, vendor_id, type, title, ref_booking_id, reason, amount, balance_after, badge
+    ) VALUES ($1, $2, 'penalty', $3, $4, $5, $6, $7, $8);`,
+    txnId,
+    normalizedId,
+    title,
+    params.bookingId,
+    params.reason,
+    -debit,
+    newBalance,
+    badge
+  );
+
+  return getVendorWalletState(normalizedId);
+}
+
+/**
+ * Checks that the vendor has no unpaid penalty/cancellation balance (< ₹0) before accepting a booking.
+ * Advance commission is paid via Cashfree; wallet only tracks penalties & cancellations.
  */
 export async function recordBookingDebitOnAccept(params: {
   vendorId: string;
@@ -248,52 +313,11 @@ export async function recordBookingDebitOnAccept(params: {
   driverLabel?: string;
 }): Promise<VendorWalletState> {
   const normalizedId = params.vendorId.trim() || "VENDOR";
-  const wallet = await ensureVendorWalletRow(normalizedId);
-
-  if (wallet.unsettledBookingsCount >= MAX_UNSETTLED_BOOKINGS && wallet.balance < 0) {
-    throw new WalletClearanceRequiredError(wallet.balance, wallet.unsettledBookingsCount);
+  const effectiveState = await getVendorWalletState(normalizedId);
+  if (effectiveState.mustPayToZero) {
+    throw new WalletClearanceRequiredError(effectiveState.balance, effectiveState.unsettledBookingsCount);
   }
-
-  const effectiveTier = (params.planTier || "gold").trim().toLowerCase();
-  const effectiveShareFare = Math.round(
-    Number(params.driverShareFare || params.vendorPayout || params.totalFare || 0)
-  );
-  const commissionRate = getHighestPlanCommissionRate(effectiveTier);
-  const fee = calculateBookingAdvanceFee(effectiveShareFare, effectiveTier);
-  const newBalance = wallet.balance - fee;
-  const newUnsettledCount =
-    fee > 0 && newBalance < 0 ? wallet.unsettledBookingsCount + 1 : 0;
-
-  await prisma.$queryRawUnsafe(
-    `UPDATE vendor_wallets
-     SET balance = $2,
-         unsettled_bookings_count = $3,
-         updated_at = NOW()
-     WHERE vendor_id = $1;`,
-    normalizedId,
-    newBalance,
-    newUnsettledCount
-  );
-
-  if (fee > 0) {
-    const txnId = `TXN-BK-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
-    await prisma.$queryRawUnsafe(
-      `INSERT INTO vendor_booking_wallet_ledger (
-        id, vendor_id, type, title, ref_booking_id, reason, amount, balance_after, badge, driver_involved
-      ) VALUES ($1, $2, 'booking_due', $3, $4, $5, $6, $7, $8, $9);`,
-      txnId,
-      normalizedId,
-      `Commission Due (${commissionRate}% of ₹${effectiveShareFare}) (#${params.bookingId})`,
-      params.bookingId,
-      `${effectiveTier.toUpperCase()} Plan ${commissionRate}% max-range commission on ₹${effectiveShareFare} driver share fare for ${params.routeSummary} (${newUnsettledCount}/${MAX_UNSETTLED_BOOKINGS} bookings before ₹0 settlement)`,
-      -fee,
-      newBalance,
-      `BOOKING ${newUnsettledCount}/${MAX_UNSETTLED_BOOKINGS}`,
-      params.driverLabel || null
-    );
-  }
-
-  return getVendorWalletState(normalizedId);
+  return effectiveState;
 }
 
 /**

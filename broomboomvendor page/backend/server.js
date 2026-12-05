@@ -141,6 +141,9 @@ res.status(201).json({
     }),
   },
 });
+  } catch (error) {
+    console.error("[BACKEND DB ERROR] Failed to create lead:", error);
+    res.status(500).json({ success: false, error: "Failed to create lead" });
   }
 };
 

@@ -32,6 +32,8 @@ async function ensureDriversTable() {
         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
+    `);
+    await prisma.$executeRawUnsafe(`
       CREATE INDEX IF NOT EXISTS idx_vendor_drivers_vendor_id ON vendor_drivers(vendor_id);
     `);
   } catch (err) {

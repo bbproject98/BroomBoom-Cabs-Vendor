@@ -248,6 +248,21 @@ export async function POST(request: Request) {
       });
     }
 
+    const blockedStatuses = ["blocked", "suspended", "inactive", "revoked", "cancelled"];
+    const subStatus = (activeSub?.status || "").trim().toLowerCase();
+    const leadStatus = (activeLead?.status || "").trim().toLowerCase();
+    if (blockedStatuses.includes(subStatus) || blockedStatuses.includes(leadStatus)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: "SUBSCRIPTION_BLOCKED",
+          error:
+            "Your subscription is blocked. You cannot enter the vendor dashboard. Please contact Admin Support.",
+        },
+        { status: 403 }
+      );
+    }
+
     const effectivePlan = (activeSub?.planTier || user.currentPlan || activeLead?.preferredPackage || "silver").toLowerCase();
     const effectiveAppId = user.applicationId || activeSub?.applicationId || "";
 

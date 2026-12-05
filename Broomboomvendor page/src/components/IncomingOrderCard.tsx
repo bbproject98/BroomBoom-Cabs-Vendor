@@ -59,8 +59,17 @@ export interface IncomingOrderCardData {
 interface IncomingOrderCardProps {
   order: IncomingOrderCardData;
   vendorPincode?: string;
+  planTier?: string;
   walletLocked?: boolean;
   onOpenDetails: (order: IncomingOrderCardData, mode: "confirm" | "price") => void;
+}
+
+function getHighestCommissionPercent(planTier?: string): number {
+  const tier = (planTier || "gold").trim().toLowerCase();
+  if (tier.includes("silver")) return 20;
+  if (tier.includes("platinum")) return 0;
+  if (tier.includes("gold")) return 15;
+  return 15;
 }
 
 function getTripDescription(order: IncomingOrderCardData): string {
@@ -110,45 +119,42 @@ function formatPickupSchedule(order: IncomingOrderCardData): {
 }
 
 /**
- * Resolves the advance amount already paid by the customer and the balance due.
+ * Resolves the advance amount already paid by the customer.
  * Priority:
  *   1. `paidAmount` when provided (> 0)
  *   2. `totalFare - dueFare` when `dueFare` is provided
- *   3. `totalFare - 0` (i.e. nothing paid yet) -> advance 0
+ *   3. 0 when nothing is paid yet
  */
-function getPaymentBreakup(order: IncomingOrderCardData): {
-  advanceAmount: number;
-  dueAmount: number;
-} {
+function getAdvanceAmount(order: IncomingOrderCardData): number {
   const totalFare = Math.max(Number(order.totalFare ?? 0) || 0, 0);
   const paid = Math.max(Number(order.paidAmount ?? 0) || 0, 0);
 
-  const dueRaw = order.dueFare;
-  const hasDue = dueRaw !== null && dueRaw !== undefined && !Number.isNaN(Number(dueRaw));
-  const due = hasDue ? Math.max(Number(dueRaw) || 0, 0) : Math.max(totalFare - paid, 0);
-
-  let advance = 0;
   if (paid > 0) {
-    advance = paid;
-  } else if (hasDue && totalFare > 0) {
-    advance = Math.max(totalFare - due, 0);
+    return Math.round(paid);
   }
 
-  return {
-    advanceAmount: Math.round(advance),
-    dueAmount: Math.round(due),
-  };
+  const dueRaw = order.dueFare;
+  const hasDue = dueRaw !== null && dueRaw !== undefined && !Number.isNaN(Number(dueRaw));
+  if (hasDue && totalFare > 0) {
+    const due = Math.max(Number(dueRaw) || 0, 0);
+    return Math.round(Math.max(totalFare - due, 0));
+  }
+
+  return 0;
 }
 
 export default function IncomingOrderCard({
   order,
   vendorPincode,
+  planTier,
   walletLocked = false,
   onOpenDetails,
 }: IncomingOrderCardProps) {
   const displayId = order.bookingId || order.id;
   const listedAmount = Math.round(Number(order.driverShare || order.vendorPayout || order.totalFare || 0));
-  const { advanceAmount, dueAmount } = getPaymentBreakup(order);
+  const commissionPercent = getHighestCommissionPercent(planTier || order.planTier);
+  const advanceCommission = Math.round((listedAmount * commissionPercent) / 100);
+  const advanceAmount = getAdvanceAmount(order);
   const isAirportTrip =
     order.pickup.toLowerCase().includes("airport") ||
     order.drop.toLowerCase().includes("airport");
@@ -232,19 +238,12 @@ export default function IncomingOrderCard({
               limit
             </p>
 
-            {/* Advance / Balance Due */}
-            {(advanceAmount > 0 || dueAmount > 0) && (
+            {/* Advance Paid */}
+            {advanceAmount > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-0.5 text-[11px]">
-                {advanceAmount > 0 && (
-                  <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
-                    Advance Paid: ₹{advanceAmount}
-                  </span>
-                )}
-                {dueAmount > 0 && (
-                  <span className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-900 font-bold">
-                    Balance Due: ₹{dueAmount}
-                  </span>
-                )}
+                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                  Advance Paid: ₹{advanceAmount}
+                </span>
               </div>
             )}
 
@@ -359,13 +358,8 @@ export default function IncomingOrderCard({
           >
             {walletLocked && <Lock className="w-3.5 h-3.5" />}
             <span className="flex flex-col items-start leading-tight">
-              <span>CONFIRM @₹{listedAmount}</span>
-              {advanceAmount > 0 && (
-                <span className="text-[10px] font-bold normal-case tracking-normal opacity-95">
-                  Advance ₹{advanceAmount}
-                  {dueAmount > 0 ? ` · Due ₹${dueAmount}` : ""}
-                </span>
-              )}
+              <span>CONFIRM @₹{advanceCommission}</span>
+
             </span>
           </button>
 

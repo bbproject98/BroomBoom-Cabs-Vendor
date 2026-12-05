@@ -150,36 +150,20 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       id: "gold",
       image: "/images/travel-roadtrip.jpg",
       alt: "Road trip travel - Domestic tourist growth",
-      headline:
-        "Join as a Driver cum Owner",
+      headline: "Join as a Driver cum Owner",
     },
     {
       id: "platinum",
       image: "/images/travel-airport.jpg",
       alt: "Airport traveler - Holiday packages revenue",
-      headline:
-        "Register as a Travel Agency",
+      headline: "Register as a Travel Agency",
     },
     {
       id: "platinum",
       image: "/images/travel-airport.jpg",
       alt: "Airport traveler - Holiday packages revenue",
-      headline:
-        "Partner with Us as a Fleet Operator",
+      headline: "Partner with Us as a Fleet Operator",
     },
-  ];
-
-  // ============================================================
-  // BOTTOM MARQUEE ITEMS — left-to-right ticker
-  // ============================================================
-  const marqueeItems = [
-    "21% YoY Growth in Indian Tourism & Travel",
-    "1.8 crore+ Indians holidayed abroad in 2022",
-    "11.05% growth in domestic tourist visits",
-    "US$ 8.3 billion projected Holiday Packages revenue",
-    "Exclusive Commercial Franchise Territory Allocation",
-    "Instant verification • Dedicated territory allocation",
-    "Lock your territory before it's gone",
   ];
 
   const handleTrendsScroll = () => {
@@ -212,24 +196,6 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
       id="packages"
       className="py-8 sm:py-10 bg-gradient-to-b from-[#FAF8F5] via-puja-cream to-[#FDFBF7] text-slate-900 relative"
     >
-      {/* Marquee keyframes — safe to keep here (React hoists / renders inline) */}
-      <style>{`
-        @keyframes marqueeLTR {
-          from { transform: translateX(-50%); }
-          to   { transform: translateX(0); }
-        }
-        .animate-marquee-ltr {
-          animation: marqueeLTR 34s linear infinite;
-          will-change: transform;
-        }
-        .marquee-group:hover .animate-marquee-ltr {
-          animation-play-state: paused;
-        }
-        @media (prefers-reduced-motion: reduce) {
-          .animate-marquee-ltr { animation: none; }
-        }
-      `}</style>
-
       <div className="max-w-6xl mx-auto px-4 sm:px-6">
         {/* ========================================================================= */}
         {/* TOP SECTION: VENDOR PACKAGES PRICING CARDS                                */}
@@ -496,7 +462,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
         <div className="pt-6 border-t border-amber-200/70">
           <div className="text-center max-w-2xl mx-auto mb-5">
             <h2 className="text-lg sm:text-xl font-black text-slate-950 tracking-tight">
-               Become a BroomBoom Cab Vendor Partner
+              Become a BroomBoom Cab Vendor Partner
             </h2>
             <p className="text-[11px] sm:text-xs text-slate-600 mt-1">
               Capitalize on the massive boom in Indian domestic tourism and
@@ -504,36 +470,36 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
             </p>
           </div>
 
-          {/* Desktop 3-Column Trend Photos */}
-       <div className="hidden md:grid md:grid-cols-4 md:gap-4 lg:gap-5 max-w-5xl mx-auto items-stretch">
-  {trendCards.map((card) => (
-    <div
-      key={card.id}
-      role="button"
-      tabIndex={0}
-      onClick={() => handleSelect(card.id)}
-      onKeyDown={handleKeyActivate(card.id)}
-      className="flex flex-col group h-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-xl"
-    >
-      <div className="bg-white rounded-xl border border-amber-200/80 shadow-[0_3px_16px_rgba(0,0,0,0.06)] hover:shadow-xl hover:border-amber-400 p-3 flex flex-col h-full transition-all duration-300 hover:-translate-y-1">
-        <div className="relative w-full h-32 sm:h-36 overflow-hidden rounded-lg mb-2 bg-slate-100 shrink-0">
-          <Image
-            src={card.image}
-            alt={card.alt}
-            fill
-            className="object-cover group-hover:scale-105 transition-transform duration-700 ease-out"
-            sizes="(min-width: 1024px) 25vw, 25vw"
-          />
-        </div>
-        <div className="flex-1 flex flex-col justify-start">
-          <h3 className="text-[12.5px] sm:text-[13px] font-bold text-slate-950 leading-snug">
-            {card.headline}
-          </h3>
-        </div>
-      </div>
-    </div>
-  ))}
-</div>
+          {/* Desktop 4-Column Trend Photos */}
+          <div className="hidden md:grid md:grid-cols-4 md:gap-4 lg:gap-5 max-w-5xl mx-auto items-stretch">
+            {trendCards.map((card, idx) => (
+              <div
+                key={`${card.id}-${idx}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => handleSelect(card.id)}
+                onKeyDown={handleKeyActivate(card.id)}
+                className="flex flex-col group h-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-xl"
+              >
+                <div className="bg-white rounded-xl border border-amber-200/80 shadow-[0_3px_16px_rgba(0,0,0,0.06)] hover:shadow-xl hover:border-amber-400 p-3 flex flex-col h-full transition-all duration-300 hover:-translate-y-1">
+                  <div className="relative w-full h-32 sm:h-36 overflow-hidden rounded-lg mb-2 bg-slate-100 shrink-0">
+                    <Image
+                      src={card.image}
+                      alt={card.alt}
+                      fill
+                      className="object-cover group-hover:scale-105 transition-transform duration-700 ease-out"
+                      sizes="(min-width: 1024px) 25vw, 25vw"
+                    />
+                  </div>
+                  <div className="flex-1 flex flex-col justify-start">
+                    <h3 className="text-[12.5px] sm:text-[13px] font-bold text-slate-950 leading-snug">
+                      {card.headline}
+                    </h3>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
 
           {/* Mobile Swipeable Trend Carousel */}
           <div className="md:hidden">
@@ -558,7 +524,7 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
             >
               {trendCards.map((card, idx) => (
                 <div
-                  key={card.id}
+                  key={`${card.id}-${idx}`}
                   role="button"
                   tabIndex={0}
                   onClick={() => handleSelect(card.id)}
@@ -625,37 +591,6 @@ export const PackagesSection: React.FC<PackagesSectionProps> = ({
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* BOTTOM MARQUEE: continuous LEFT ➜ RIGHT scrolling ticker                  */}
-      {/* ========================================================================= */}
-      <div className="marquee-group relative mt-9 overflow-hidden border-y border-amber-200/70 bg-gradient-to-r from-amber-50 via-white to-amber-50 py-3 select-none">
-        {/* Edge fade masks */}
-        <div className="pointer-events-none absolute inset-y-0 left-0 w-12 sm:w-20 bg-gradient-to-r from-[#FAF8F5] to-transparent z-10" />
-        <div className="pointer-events-none absolute inset-y-0 right-0 w-12 sm:w-20 bg-gradient-to-l from-[#FDFBF7] to-transparent z-10" />
-
-        <div className="flex w-max animate-marquee-ltr">
-          {/* Two identical groups = seamless loop */}
-          {[0, 1].map((group) => (
-            <div
-              key={group}
-              className="flex shrink-0 items-center gap-8 pr-8"
-              aria-hidden={group === 1}
-            >
-              {marqueeItems.map((item, i) => (
-                <span
-                  key={`${group}-${i}`}
-                  className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[11px] sm:text-xs font-bold text-slate-700"
-                >
-                  <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                  <span>{item}</span>
-                  <span className="ml-6 h-1 w-1 rounded-full bg-amber-400 shrink-0" />
-                </span>
-              ))}
-            </div>
-          ))}
         </div>
       </div>
     </section>

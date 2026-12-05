@@ -1,5 +1,8 @@
 import prisma from "@/lib/prisma";
-import { recordBookingDebitOnAccept } from "@/lib/walletService";
+import {
+  recordBookingDebitOnAccept,
+  recordPenaltyOrCancellationDebit,
+} from "@/lib/walletService";
 
 export interface BookingData {
   id?: string;
@@ -546,7 +549,13 @@ export async function ensureBookingDetailColumns(): Promise<void> {
         ADD COLUMN IF NOT EXISTS state_tax VARCHAR(100),
         ADD COLUMN IF NOT EXISTS special_instructions TEXT,
         ADD COLUMN IF NOT EXISTS extra_hour VARCHAR(100),
-        ADD COLUMN IF NOT EXISTS booking_details_json TEXT;
+        ADD COLUMN IF NOT EXISTS booking_details_json TEXT,
+        ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS assignment_deadline TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS driver_assigned_at TIMESTAMP WITH TIME ZONE,
+        ADD COLUMN IF NOT EXISTS cancellation_fee DOUBLE PRECISION DEFAULT 300,
+        ADD COLUMN IF NOT EXISTS cancellation_reason TEXT,
+        ADD COLUMN IF NOT EXISTS missed_vendor_ids TEXT[] DEFAULT ARRAY[]::TEXT[];
     `);
     bookingDetailColsReady = true;
   } catch (err) {
@@ -1032,27 +1041,52 @@ export async function getVendorOrders(
     // 0. Ensure extra schedule & charge columns exist
     await ensureBookingDetailColumns();
 
+    // 0b. Auto-expire any active Confirm Order past its 15-min car/driver assignment deadline
+    if (vId) {
+      const expiredRows: any = await prisma.$queryRawUnsafe(
+        `SELECT * FROM booking_orders
+         WHERE status = 'active'
+           AND assigned_vendor_id = $1
+           AND driver_assigned_at IS NULL
+           AND assignment_deadline IS NOT NULL
+           AND assignment_deadline < NOW();`,
+        vId
+      );
+      for (const exp of expiredRows || []) {
+        await expireUnassignedOrder(exp.booking_id || exp.id, vId);
+      }
+    }
+
     // 1. Ensure high-quality territory incoming bookings exist for this PIN and Plan tier
     await ensureTerritorySeedBookings(targetPin, targetTier, city);
 
-    // 2. Fetch orders strictly filtered by vendor plan and PIN territory
+    // 2. Fetch orders strictly filtered by vendor plan, PIN territory, and 3s radius lag
     const sql = `
       SELECT * FROM booking_orders 
       WHERE (
         -- A. Orders directly assigned to this vendor matching their plan tier
         (assigned_vendor_id = $1 AND plan_tier = $2 AND NOT ($1 = ANY(rejected_vendor_ids)))
         OR
-        -- B. Incoming orders in this vendor's PIN territory matching their plan tier (and not rejected by vendor)
+        -- B. Incoming orders in this vendor's PIN territory matching their plan tier
+        -- Radius lag: 0-5 km (exact PIN) = 0s, 5-10 km (3-digit PIN prefix) = 3s, 10-15 km (2-digit PIN prefix) = 6s
         (
           status = 'incoming'
           AND plan_tier = $2
-          AND (
-            pickup_pincode = $3 
-            OR drop_pincode = $3 
-            OR pickup LIKE '%' || $3 || '%' 
-            OR drop_loc LIKE '%' || $3 || '%'
-          )
           AND NOT ($1 = ANY(rejected_vendor_ids))
+          AND NOT ($1 = ANY(COALESCE(missed_vendor_ids, ARRAY[]::TEXT[])))
+          AND (
+            (
+              (pickup_pincode = $3 OR drop_pincode = $3 OR pickup LIKE '%' || $3 || '%' OR drop_loc LIKE '%' || $3 || '%')
+            )
+            OR (
+              (LEFT(COALESCE(pickup_pincode, ''), 3) = LEFT($3, 3) OR LEFT(COALESCE(drop_pincode, ''), 3) = LEFT($3, 3))
+              AND EXTRACT(EPOCH FROM (NOW() - COALESCE(updated_at, created_at))) >= 3
+            )
+            OR (
+              (LEFT(COALESCE(pickup_pincode, ''), 2) = LEFT($3, 2) OR LEFT(COALESCE(drop_pincode, ''), 2) = LEFT($3, 2))
+              AND EXTRACT(EPOCH FROM (NOW() - COALESCE(updated_at, created_at))) >= 6
+            )
+          )
         )
       )
       ORDER BY created_at DESC 
@@ -1130,6 +1164,7 @@ export async function acceptBookingOrder(
     startOtp?: string;
     proposedPrice?: number;
     planTier?: string;
+    paidViaCashfree?: boolean;
     cngCarrierConfirmed?: boolean;
   }
 ): Promise<any> {
@@ -1157,13 +1192,17 @@ export async function acceptBookingOrder(
   const isAlreadyActiveForVendor =
     existing.status === "active" && existing.assigned_vendor_id === vendorId;
 
+  if (existing.status !== "incoming" && !isAlreadyActiveForVendor) {
+    throw new Error("This booking has already been confirmed by another vendor.");
+  }
+
   const activePlanTier =
     cleanString(driverInfo?.planTier) ||
     cleanString(existing.plan_tier) ||
     "gold";
 
   let walletState: any = null;
-  if (!isAlreadyActiveForVendor) {
+  if (!isAlreadyActiveForVendor && !driverInfo?.paidViaCashfree) {
     walletState = await recordBookingDebitOnAccept({
       vendorId,
       bookingId: existing.booking_id || bookingId,
@@ -1181,21 +1220,26 @@ export async function acceptBookingOrder(
       ? `Vendor confirmed with price quote ₹${Math.round(driverInfo.proposedPrice)} (listed ₹${currentPayout}).`
       : existing.notes || null;
 
+  const hasExplicitDriver = Boolean(driverInfo?.vehicleNumber && driverInfo?.name && isAlreadyActiveForVendor);
   const sql = `
     UPDATE booking_orders
     SET 
       status = 'active',
       assigned_vendor_id = $2,
-      assigned_driver_name = $3,
-      assigned_driver_phone = $4,
-      assigned_driver_vehicle = $5,
-      driver_live_status = 'Driver assigned & navigating to pickup (ETA 5 mins)',
-      start_otp = $6,
+      assigned_driver_name = CASE WHEN $9 THEN $3 ELSE assigned_driver_name END,
+      assigned_driver_phone = CASE WHEN $9 THEN $4 ELSE assigned_driver_phone END,
+      assigned_driver_vehicle = CASE WHEN $9 THEN $5 ELSE assigned_driver_vehicle END,
+      driver_live_status = CASE WHEN $9 THEN 'Car & Driver Assigned • En route to pickup' ELSE 'Confirmed • Assign Car & Driver within 15 mins' END,
+      start_otp = COALESCE(start_otp, $6),
       vendor_payout = $7,
       notes = $8,
-      dispatch_time = 'Accepted just now',
+      confirmed_at = COALESCE(confirmed_at, NOW()),
+      assignment_deadline = COALESCE(assignment_deadline, NOW() + INTERVAL '15 minutes'),
+      driver_assigned_at = CASE WHEN $9 THEN NOW() ELSE driver_assigned_at END,
+      dispatch_time = CASE WHEN $9 THEN 'Car & Driver Assigned' ELSE 'Confirmed • 15 min SLA' END,
       updated_at = NOW()
     WHERE (booking_id = $1 OR id = $1)
+      AND (status = 'incoming' OR (status = 'active' AND assigned_vendor_id = $2))
     RETURNING *;
   `;
 
@@ -1208,14 +1252,112 @@ export async function acceptBookingOrder(
     driverVehicle,
     startOtp,
     effectivePayout,
-    quoteNote
+    quoteNote,
+    hasExplicitDriver
   );
 
-  if (!rows[0]) return null;
+  if (!rows[0]) {
+    throw new Error("This booking was just confirmed by another vendor.");
+  }
   const formatted = formatOrderRow(rows[0]);
   return {
     ...formatted,
     walletState,
+  };
+}
+
+/**
+ * Expires an unassigned Confirm Order after 15 minutes:
+ * Deducts ₹500 penalty, decreases profile rating, and re-dispatches to other vendors.
+ */
+export async function expireUnassignedOrder(bookingId: string, vendorId: string): Promise<any> {
+  await ensureBookingDetailColumns();
+  const walletState = await recordPenaltyOrCancellationDebit({
+    vendorId,
+    bookingId,
+    amount: 500,
+    kind: "penalty",
+    reason: `Missed 15-minute Car & Driver assignment SLA for booking #${bookingId}.`,
+    ratingDelta: 0.2,
+  });
+
+  const rows: any = await prisma.$queryRawUnsafe(
+    `UPDATE booking_orders
+     SET
+       status = 'incoming',
+       assigned_vendor_id = NULL,
+       assigned_vendor_name = NULL,
+       assigned_vendor_mobile = NULL,
+       confirmed_at = NULL,
+       assignment_deadline = NULL,
+       driver_assigned_at = NULL,
+       missed_vendor_ids = array_append(COALESCE(missed_vendor_ids, ARRAY[]::TEXT[]), $2),
+       dispatch_time = 'Re-dispatched (15-min SLA missed by previous vendor)',
+       updated_at = NOW()
+     WHERE (booking_id = $1 OR id = $1)
+     RETURNING *;`,
+    bookingId,
+    vendorId
+  );
+
+  return {
+    order: rows[0] ? formatOrderRow(rows[0]) : null,
+    walletState,
+  };
+}
+
+/**
+ * Cancels a confirmed order from Confirm Order:
+ * Deducts Admin cancellation fee, decreases profile rating, and re-dispatches to other vendors.
+ */
+export async function cancelConfirmedOrder(
+  bookingId: string,
+  vendorId: string,
+  reason: string
+): Promise<any> {
+  await ensureBookingDetailColumns();
+  const existingRows: any = await prisma.$queryRawUnsafe(
+    `SELECT * FROM booking_orders WHERE (booking_id = $1 OR id = $1) LIMIT 1;`,
+    bookingId
+  );
+  const existing = existingRows[0];
+  if (!existing) return null;
+
+  const cancellationFee = Math.max(0, Math.round(Number(existing.cancellation_fee ?? 300)));
+  const walletState = await recordPenaltyOrCancellationDebit({
+    vendorId,
+    bookingId: existing.booking_id || bookingId,
+    amount: cancellationFee,
+    kind: "cancellation",
+    reason: `Vendor cancelled confirmed booking #${existing.booking_id || bookingId}: ${reason}`,
+    ratingDelta: 0.2,
+  });
+
+  const rows: any = await prisma.$queryRawUnsafe(
+    `UPDATE booking_orders
+     SET
+       status = 'incoming',
+       assigned_vendor_id = NULL,
+       assigned_vendor_name = NULL,
+       assigned_vendor_mobile = NULL,
+       confirmed_at = NULL,
+       assignment_deadline = NULL,
+       driver_assigned_at = NULL,
+       cancellation_reason = $3,
+       rejected_vendor_ids = array_append(COALESCE(rejected_vendor_ids, ARRAY[]::TEXT[]), $2),
+       dispatch_time = 'Re-dispatched (Cancelled by previous vendor)',
+       updated_at = NOW()
+     WHERE (booking_id = $1 OR id = $1)
+     RETURNING *;`,
+    bookingId,
+    vendorId,
+    reason
+  );
+
+  return {
+    order: rows[0] ? formatOrderRow(rows[0]) : null,
+    walletState,
+    cancellationFee,
   };
 }
 
@@ -1402,6 +1544,11 @@ export function formatOrderRow(row: any): any {
     companyShare: details.companyShare ?? null,
     paymentStatus: details.paymentStatus || "",
     exclusions: Array.isArray(details.exclusions) ? details.exclusions : [],
+    confirmedAt: row.confirmed_at || null,
+    assignmentDeadline: row.assignment_deadline || null,
+    driverAssignedAt: row.driver_assigned_at || null,
+    cancellationFee: Number(row.cancellation_fee ?? 300),
+    cancellationReason: row.cancellation_reason || "",
     passengerName: row.passenger_name,
     passengerPhone: row.passenger_phone,
     passengerRating: Number(row.passenger_rating || 4.9),

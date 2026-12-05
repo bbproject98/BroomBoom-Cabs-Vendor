@@ -17,8 +17,9 @@ interface BookingResponseModalProps {
   initialMode: "confirm" | "price";
   planTier?: string;
   wallet: WalletGateSummary;
+  paymentNotice?: string | null;
   onClose: () => void;
-  onConfirmAccept: (bookingId: string, proposedPrice?: number) => Promise<void>;
+  onConfirmAccept: (bookingId: string, proposedPrice?: number, advanceAmount?: number) => Promise<void>;
   onDecline: (bookingId: string) => Promise<void>;
   onOpenPayToZero: (dueAmount: number) => void;
 }
@@ -41,16 +42,9 @@ function computeAdvanceAmount(driverShareFare: number, planTier?: string): numbe
 function formatDateTimeLabels(order: IncomingOrderCardData) {
   const baseDate = order.createdAt ? new Date(order.createdAt) : new Date();
   const validDate = !Number.isNaN(baseDate.getTime()) ? baseDate : new Date();
-  const reporting = new Date(validDate.getTime() + 60 * 60 * 1000);
 
   const fmtTimeOnly = (d: Date) =>
     d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
-
-  const fmtShortDate = (d: Date) =>
-    d.toLocaleDateString("en-GB", {
-      day: "2-digit",
-      month: "short",
-    });
 
   const pickupDateStr =
     (order.pickupDate || "").trim() ||
@@ -72,10 +66,6 @@ function formatDateTimeLabels(order: IncomingOrderCardData) {
     returnDateStr,
     returnTimeStr,
     pickupLocationStr,
-    assignmentTimeStr: fmtTimeOnly(validDate),
-    assignmentDateStr: fmtShortDate(validDate),
-    reportingTimeStr: fmtTimeOnly(reporting),
-    reportingDateStr: fmtShortDate(reporting),
   };
 }
 
@@ -84,6 +74,7 @@ export default function BookingResponseModal({
   initialMode,
   planTier,
   wallet,
+  paymentNotice,
   onClose,
   onConfirmAccept,
   onDecline,
@@ -133,7 +124,8 @@ export default function BookingResponseModal({
     try {
       await onConfirmAccept(
         order.id,
-        showCustomPrice && parsedQuote > 0 ? Math.round(parsedQuote) : undefined
+        showCustomPrice && parsedQuote > 0 ? Math.round(parsedQuote) : undefined,
+        advanceAmount
       );
     } finally {
       setIsSubmitting(false);
@@ -152,7 +144,9 @@ export default function BookingResponseModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      onClick={onClose}
+      onClick={() => {
+        if (!isSubmitting && !isDeclining) onClose();
+      }}
     >
       <div
         className="bg-white rounded-xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-400 overflow-hidden my-4 animate-in fade-in zoom-in-95 duration-150"
@@ -166,15 +160,24 @@ export default function BookingResponseModal({
           </h3>
           <button
             type="button"
+            disabled={isSubmitting || isDeclining}
             onClick={onClose}
             aria-label="Close booking details"
-            className="text-white/85 hover:text-white p-1 rounded cursor-pointer"
+            className="text-white/85 hover:text-white p-1 rounded cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-3 sm:p-4 space-y-2.5 text-xs sm:text-[13px] flex-1 overflow-y-auto">
+          {/* Cashfree Payment Canceled / Incomplete Notice Banner */}
+          {paymentNotice && (
+            <div className="bg-amber-50 border border-amber-400 rounded-lg px-3 py-2 flex items-start gap-2 text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <p className="text-[11px] font-bold leading-snug">{paymentNotice}</p>
+            </div>
+          )}
+
           {/* Wallet ₹0 / 2-Booking Settlement Lock Banner */}
           {wallet.mustPayToZero ? (
             <div className="bg-rose-50 border-2 border-rose-400 rounded-lg p-3 space-y-2 text-rose-950">
@@ -218,11 +221,10 @@ export default function BookingResponseModal({
                 </strong>
               </span>
               <span className="font-bold text-slate-700">
-                Settlement Cycle:{" "}
-                <strong className="text-slate-950">
-                  {wallet.unsettledBookingsCount}/{wallet.maxUnsettledBookings} bookings
-                </strong>{" "}
-                before ₹0 clearance
+                Penalty Status:{" "}
+                <strong className={wallet.balance < 0 ? "text-rose-700" : "text-emerald-700"}>
+                  {wallet.balance < 0 ? `Pay ₹${wallet.amountDueToZero} to ₹0` : "Clear (₹0)"}
+                </strong>
               </span>
             </div>
           )}
@@ -376,38 +378,6 @@ export default function BookingResponseModal({
                     {order.specialInstructions || order.notes}
                   </div>
                 )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[145px_1fr]">
-              <div className="px-3 py-2.5 font-semibold text-slate-800 border-r border-slate-300 bg-slate-50/70">
-                Driver Assignment Time
-              </div>
-              <div className="px-3 py-2.5 font-bold text-slate-950 flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-slate-900">
-                  <Clock className="w-3.5 h-3.5 text-[#105796] shrink-0" />
-                  <span>{times.assignmentTimeStr}</span>
-                </span>
-                <span className="inline-flex items-center gap-1 text-slate-600 text-xs font-semibold">
-                  <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  <span>{times.assignmentDateStr}</span>
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[145px_1fr]">
-              <div className="px-3 py-2.5 font-semibold text-slate-800 border-r border-slate-300 bg-slate-50/70">
-                Reporting Time
-              </div>
-              <div className="px-3 py-2.5 font-bold text-slate-950 flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-slate-900">
-                  <Clock className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  <span>{times.reportingTimeStr}</span>
-                </span>
-                <span className="inline-flex items-center gap-1 text-slate-600 text-xs font-semibold">
-                  <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  <span>{times.reportingDateStr}</span>
-                </span>
               </div>
             </div>
           </div>
@@ -564,8 +534,8 @@ export default function BookingResponseModal({
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
                     {showCustomPrice
-                      ? `CONFIRM WITH QUOTE @₹${effectivePrice}`
-                      : `CONFIRM BOOKING @₹${effectivePrice}`}
+                      ? `CONFIRM WITH QUOTE @₹${advanceAmount}`
+                      : `CONFIRM BOOKING @₹${advanceAmount}`}
                   </span>
                 </>
               )}

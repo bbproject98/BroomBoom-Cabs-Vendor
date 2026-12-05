@@ -5,9 +5,12 @@ import {
   acceptBookingOrder,
   rejectAndCascadeOrder,
   completeBookingOrder,
+  cancelConfirmedOrder,
+  expireUnassignedOrder,
   cleanPincode,
 } from "@/lib/ordersService";
 import { buildWalletClearancePayload } from "@/lib/walletService";
+import { getCashfreeOrder } from "@/lib/cashfree";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -61,6 +64,21 @@ export async function POST(request: Request) {
     }
 
     if (action === "accept") {
+      if (driverInfo?.cashfreeOrderId) {
+        const cfCheck = await getCashfreeOrder(String(driverInfo.cashfreeOrderId));
+        if (!cfCheck.success || cfCheck.data?.order_status !== "PAID") {
+          return jsonResponse(
+            {
+              success: false,
+              paymentNotCompleted: true,
+              error: `Payment not completed on Cashfree (status: ${
+                cfCheck.data?.order_status || "UNPAID"
+              }). Booking was not confirmed.`,
+            },
+            402
+          );
+        }
+      }
       const mergedDriverInfo = {
         ...(driverInfo || {}),
         ...(planTier ? { planTier } : {}),
@@ -97,6 +115,41 @@ export async function POST(request: Request) {
         nextVendor: cascadeResult.nextVendor,
         message: cascadeResult.message,
         order: cascadeResult.order,
+      });
+    }
+
+    if (action === "cancel") {
+      if (!reason || !String(reason).trim()) {
+        return jsonResponse(
+          { success: false, error: "Cancellation reason is required." },
+          400
+        );
+      }
+      const cancelled = await cancelConfirmedOrder(
+        bookingId,
+        vendorId || "VENDOR",
+        String(reason).trim()
+      );
+      if (!cancelled) {
+        return jsonResponse({ success: false, error: "Order not found." }, 404);
+      }
+      return jsonResponse({
+        success: true,
+        action: "cancel",
+        message: `Booking ${bookingId} cancelled. ₹${cancelled.cancellationFee} cancellation fee debited; pay to ₹0 before next booking.`,
+        wallet: cancelled.walletState || null,
+        order: cancelled.order,
+      });
+    }
+
+    if (action === "expire_timeout") {
+      const expired = await expireUnassignedOrder(bookingId, vendorId || "VENDOR");
+      return jsonResponse({
+        success: true,
+        action: "expire_timeout",
+        message: `15-minute assignment SLA missed for ${bookingId}. ₹500 penalty debited; pay to ₹0 before next booking.`,
+        wallet: expired.walletState || null,
+        order: expired.order,
       });
     }
 

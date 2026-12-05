@@ -173,6 +173,22 @@ export async function GET(request: Request) {
     }
 
     // 4. Determine Payment & Approval State
+    const blockedStatuses = ["blocked", "suspended", "inactive", "revoked", "cancelled"];
+    const subStatus = (subscription?.status || "").trim().toLowerCase();
+    const leadStatus = (lead?.status || "").trim().toLowerCase();
+    if (blockedStatuses.includes(subStatus) || blockedStatuses.includes(leadStatus)) {
+      return NextResponse.json(
+        {
+          success: false,
+          blocked: true,
+          code: "SUBSCRIPTION_BLOCKED",
+          error:
+            "Your subscription is blocked. You cannot enter the vendor dashboard. Please contact Admin Support.",
+        },
+        { status: 403 }
+      );
+    }
+
     const isPaid = Boolean(
       (subscription &&
         ["paid", "active", "success"].includes(
