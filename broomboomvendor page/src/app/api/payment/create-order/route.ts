@@ -54,10 +54,13 @@ export async function POST(request: Request) {
     if (isBookingAdvance) {
       const advAmt = Math.round(Number(body.customAmount));
       const advOrderId = `BB_ADV_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
-      const reqOrigin = new URL(request.url).origin;
+      const fwdHost = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
+      const fwdProto =
+        request.headers.get("x-forwarded-proto") ||
+        (fwdHost.includes("localhost") || fwdHost.includes("127.0.0.1") ? "http" : "https");
       const originUrl =
-        reqOrigin && !reqOrigin.includes("0.0.0.0")
-          ? reqOrigin
+        fwdHost && !fwdHost.includes("0.0.0.0")
+          ? `${fwdProto}://${fwdHost}`
           : process.env.NEXT_PUBLIC_APP_URL || "https://vendor.broomboomcabs.com";
       const advReturnUrl = `${originUrl}/vendor/dashboard?tab=orders&booking_payment=verify&bookingId=${encodeURIComponent(
         body.bookingId || ""
@@ -74,14 +77,17 @@ export async function POST(request: Request) {
         returnUrl: advReturnUrl,
         orderNote: `Advance Commission for Booking #${body.bookingId || ""}`,
       });
-      return NextResponse.json({
-        success: advResult.success,
-        orderId: advOrderId,
-        paymentSessionId: advResult.data?.paymentSessionId,
-        mode: process.env.CASHFREE_ENV === "production" ? "production" : "sandbox",
-        amount: advAmt,
-        error: advResult.error,
-      });
+      return NextResponse.json(
+        {
+          success: advResult.success,
+          orderId: advOrderId,
+          paymentSessionId: advResult.data?.paymentSessionId,
+          mode: getCashfreeMode(),
+          amount: advAmt,
+          error: advResult.error,
+        },
+        { status: advResult.success ? 200 : 400 }
+      );
     }
 
     // Generate unique order ID

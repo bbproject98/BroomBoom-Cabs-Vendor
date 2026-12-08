@@ -621,6 +621,8 @@ function VendorDashboardContent() {
           });
           return;
         }
+        alert(payData.error || "Unable to initialize Cashfree payment. Please try again.");
+        return;
       }
       const res = await fetch("/api/vendor/orders", {
         method: "POST",

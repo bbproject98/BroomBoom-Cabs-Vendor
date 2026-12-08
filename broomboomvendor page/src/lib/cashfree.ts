@@ -53,23 +53,23 @@ export async function createCashfreeOrder(
       );
     }
 
-    const payload = {
+    const payload: Record<string, any> = {
       order_id: params.orderId,
       order_amount: Math.round(params.orderAmount * 100) / 100,
       order_currency: params.orderCurrency || "INR",
       customer_details: {
         customer_id: params.customerId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50),
-        customer_name: params.customerName.trim().slice(0, 50),
-        customer_email: params.customerEmail.trim(),
-        customer_phone: params.customerPhone.replace(/[^0-9]/g, "").slice(-10),
+        customer_name: (params.customerName || "Vendor Partner").trim().slice(0, 50),
+        customer_email: (params.customerEmail || "support@broomboomcabs.com").trim(),
+        customer_phone: (params.customerPhone || "9999999999").replace(/[^0-9]/g, "").slice(-10) || "9999999999",
       },
       order_meta: {
         return_url: params.returnUrl,
       },
       order_note: params.orderNote || "BroomBoom Vendor Partner Subscription",
-      order_tags: params.orderTags || null,
-      cart_details: params.cartDetails || null,
     };
+    if (params.orderTags) payload.order_tags = params.orderTags;
+    if (params.cartDetails) payload.cart_details = params.cartDetails;
 
     const res = await fetch(`${CASHFREE_BASE_URL}/orders`, {
       method: "POST",
