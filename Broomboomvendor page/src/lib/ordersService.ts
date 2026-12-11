@@ -1027,6 +1027,72 @@ export async function ensureTerritorySeedBookings(
 /**
  * Gets live orders for a specific vendor strictly matching their territory pincode and plan tier.
  */
+/**
+ * Parses pickupDate ("2026-12-10" or "10 Dec 2026") and pickupTime ("06:15 PM" or "18:15")
+ * into epoch milliseconds (IST +05:30 when no timezone is present).
+ */
+export function parseBookingPickupTimestamp(
+  pickupDate?: string | null,
+  pickupTime?: string | null
+): number | null {
+  const dateStr = (pickupDate || "").trim();
+  if (!dateStr) return null;
+
+  let time24 = "23:59:00";
+  const tStr = (pickupTime || "").trim();
+  if (tStr) {
+    const ampmMatch = tStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (ampmMatch) {
+      let hh = parseInt(ampmMatch[1], 10);
+      const mm = ampmMatch[2];
+      const mer = ampmMatch[3].toUpperCase();
+      if (mer === "PM" && hh < 12) hh += 12;
+      if (mer === "AM" && hh === 12) hh = 0;
+      time24 = `${String(hh).padStart(2, "0")}:${mm}:00`;
+    } else if (/^\d{1,2}:\d{2}/.test(tStr)) {
+      const [h, m] = tStr.split(":");
+      time24 = `${h.padStart(2, "0")}:${m.slice(0, 2)}:00`;
+    }
+  }
+
+  // ISO date YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const parsed = Date.parse(`${dateStr}T${time24}+05:30`);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+
+  const fallback = Date.parse(`${dateStr} ${tStr || "23:59"}`);
+  return Number.isNaN(fallback) ? null : fallback;
+}
+
+/**
+ * Marks any unaccepted incoming booking whose pickup date/time has already passed as 'missed_order'
+ * so it disappears from New Order across all vendor panels.
+ */
+export async function markPastIncomingOrdersAsMissed(): Promise<void> {
+  try {
+    const incomingRows: any = await prisma.$queryRawUnsafe(
+      `SELECT id, pickup_date, pickup_time FROM booking_orders WHERE status = 'incoming' AND pickup_date IS NOT NULL;`
+    );
+    const now = Date.now();
+    for (const row of incomingRows || []) {
+      const pickupMs = parseBookingPickupTimestamp(row.pickup_date, row.pickup_time);
+      if (pickupMs !== null && pickupMs < now) {
+        await prisma.$queryRawUnsafe(
+          `UPDATE booking_orders
+           SET status = 'missed_order',
+               dispatch_time = 'Missed Order (Pickup Time Passed)',
+               updated_at = NOW()
+           WHERE id = $1 AND status = 'incoming';`,
+          row.id
+        );
+      }
+    }
+  } catch (err) {
+    console.warn("[MARK PAST ORDERS MISSED WARN]", err);
+  }
+}
+
 export async function getVendorOrders(
   vendorId?: string,
   planTier?: string,
@@ -1040,6 +1106,9 @@ export async function getVendorOrders(
 
     // 0. Ensure extra schedule & charge columns exist
     await ensureBookingDetailColumns();
+
+    // 0a. Expire any past unaccepted incoming orders as 'missed_order'
+    await markPastIncomingOrdersAsMissed();
 
     // 0b. Auto-expire any active Confirm Order past its 15-min car/driver assignment deadline
     if (vId) {
@@ -1065,14 +1134,14 @@ export async function getVendorOrders(
       SELECT * FROM booking_orders 
       WHERE (
         -- A. Orders directly assigned to this vendor matching their plan tier
-        (assigned_vendor_id = $1 AND plan_tier = $2 AND NOT ($1 = ANY(rejected_vendor_ids)))
+        (assigned_vendor_id = $1 AND plan_tier = $2 AND NOT ($1 = ANY(COALESCE(rejected_vendor_ids, ARRAY[]::TEXT[]))))
         OR
         -- B. Incoming orders in this vendor's PIN territory matching their plan tier
         -- Radius lag: 0-5 km (exact PIN) = 0s, 5-10 km (3-digit PIN prefix) = 3s, 10-15 km (2-digit PIN prefix) = 6s
         (
           status = 'incoming'
           AND plan_tier = $2
-          AND NOT ($1 = ANY(rejected_vendor_ids))
+          AND NOT ($1 = ANY(COALESCE(rejected_vendor_ids, ARRAY[]::TEXT[])))
           AND NOT ($1 = ANY(COALESCE(missed_vendor_ids, ARRAY[]::TEXT[])))
           AND (
             (
@@ -1088,13 +1157,30 @@ export async function getVendorOrders(
             )
           )
         )
+        OR
+        -- C. Bookings where this vendor missed the 15-min Car & Driver assignment SLA (shown in Ride History as Missing + Penalty tag)
+        (
+          $1 <> '' AND $1 = ANY(COALESCE(missed_vendor_ids, ARRAY[]::TEXT[]))
+        )
       )
       ORDER BY created_at DESC 
       LIMIT 50;
     `;
 
     const rows: any = await prisma.$queryRawUnsafe(sql, vId, targetTier, targetPin);
-    return rows.map((r: any) => formatOrderRow(r));
+    return rows.map((r: any) => {
+      const formatted = formatOrderRow(r);
+      if (vId && Array.isArray(r.missed_vendor_ids) && r.missed_vendor_ids.includes(vId) && r.assigned_vendor_id !== vId) {
+        return {
+          ...formatted,
+          status: "missed_order",
+          penaltyAmount: 500,
+          penaltyTag: "PENALTY -₹500",
+          missedReason: "15-min Car & Driver assignment SLA missed • Re-dispatched to other vendors",
+        };
+      }
+      return formatted;
+    });
   } catch (error) {
     console.error("[GET VENDOR ORDERS ERROR]", error);
     return [];
@@ -1112,6 +1198,8 @@ export async function getAllBookings(filter?: {
   search?: string;
 }): Promise<any[]> {
   try {
+    await ensureBookingDetailColumns();
+    await markPastIncomingOrdersAsMissed();
     let sql = `SELECT * FROM booking_orders WHERE 1=1`;
     const params: any[] = [];
 
@@ -1291,7 +1379,10 @@ export async function expireUnassignedOrder(bookingId: string, vendorId: string)
        confirmed_at = NULL,
        assignment_deadline = NULL,
        driver_assigned_at = NULL,
-       missed_vendor_ids = array_append(COALESCE(missed_vendor_ids, ARRAY[]::TEXT[]), $2),
+       missed_vendor_ids = array_cat(
+         COALESCE(missed_vendor_ids, ARRAY[]::TEXT[]),
+         ARRAY[$2, COALESCE(assigned_vendor_id, $2)]::TEXT[]
+       ),
        dispatch_time = 'Re-dispatched (15-min SLA missed by previous vendor)',
        updated_at = NOW()
      WHERE (booking_id = $1 OR id = $1)
@@ -1323,7 +1414,11 @@ export async function cancelConfirmedOrder(
   const existing = existingRows[0];
   if (!existing) return null;
 
-  const cancellationFee = Math.max(0, Math.round(Number(existing.cancellation_fee ?? 300)));
+  const bookingAmount = Number(existing.total_fare || existing.vendor_payout || 0);
+  const cancellationFee =
+    bookingAmount > 0
+      ? Math.max(0, Math.round(bookingAmount * 0.25))
+      : Math.max(0, Math.round(Number(existing.cancellation_fee ?? 300)));
   const walletState = await recordPenaltyOrCancellationDebit({
     vendorId,
     bookingId: existing.booking_id || bookingId,
@@ -1344,7 +1439,10 @@ export async function cancelConfirmedOrder(
        assignment_deadline = NULL,
        driver_assigned_at = NULL,
        cancellation_reason = $3,
-       rejected_vendor_ids = array_append(COALESCE(rejected_vendor_ids, ARRAY[]::TEXT[]), $2),
+       rejected_vendor_ids = array_cat(
+         COALESCE(rejected_vendor_ids, ARRAY[]::TEXT[]),
+         ARRAY[$2, COALESCE(assigned_vendor_id, $2)]::TEXT[]
+       ),
        dispatch_time = 'Re-dispatched (Cancelled by previous vendor)',
        updated_at = NOW()
      WHERE (booking_id = $1 OR id = $1)
@@ -1547,7 +1645,10 @@ export function formatOrderRow(row: any): any {
     confirmedAt: row.confirmed_at || null,
     assignmentDeadline: row.assignment_deadline || null,
     driverAssignedAt: row.driver_assigned_at || null,
-    cancellationFee: Number(row.cancellation_fee ?? 300),
+    cancellationFee:
+      Number(row.total_fare || row.vendor_payout || 0) > 0
+        ? Math.max(0, Math.round(Number(row.total_fare || row.vendor_payout || 0) * 0.25))
+        : Number(row.cancellation_fee ?? 300),
     cancellationReason: row.cancellation_reason || "",
     passengerName: row.passenger_name,
     passengerPhone: row.passenger_phone,

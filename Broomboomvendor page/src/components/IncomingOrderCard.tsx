@@ -73,8 +73,10 @@ function getHighestCommissionPercent(planTier?: string): number {
 }
 
 function getTripDescription(order: IncomingOrderCardData): string {
-  const fromCity = (order.pickupZone || order.pickup.split(",")[0] || order.pickup).trim();
-  const toCity = (order.dropZone || order.drop.split(",")[0] || order.drop).trim();
+  const pickupStr = String(order.pickup || "");
+  const dropStr = String(order.drop || "");
+  const fromCity = (order.pickupZone || pickupStr.split(",")[0] || pickupStr || "Pickup").trim();
+  const toCity = (order.dropZone || dropStr.split(",")[0] || dropStr || "Destination").trim();
   const typeText = order.bookingType?.toLowerCase().includes("round")
     ? "Outstation (Round Trip)"
     : order.bookingTypeLabel || "Outstation (One Way Drop)";
@@ -156,12 +158,12 @@ export default function IncomingOrderCard({
   const advanceCommission = Math.round((listedAmount * commissionPercent) / 100);
   const advanceAmount = getAdvanceAmount(order);
   const isAirportTrip =
-    order.pickup.toLowerCase().includes("airport") ||
-    order.drop.toLowerCase().includes("airport");
+    String(order.pickup || "").toLowerCase().includes("airport") ||
+    String(order.drop || "").toLowerCase().includes("airport");
   const scheduleLabel = formatPickupSchedule(order);
   const pickupWithPin = order.pickupPincode
-    ? `${order.pickup} (PIN ${order.pickupPincode})`
-    : order.pickup;
+    ? `${order.pickup || ""} (PIN ${order.pickupPincode})`
+    : order.pickup || "";
 
   return (
     <div

@@ -791,7 +791,7 @@ function VendorDashboardContent() {
     setTimeout(() => setOrderActionNotice(null), 6000);
   };
 
-  // Wallet Top-up & Pay-to-Zero Settlement Handler
+  // Wallet Top-up & Pay-to-Zero Settlement Handler (redirects to Cashfree)
   const handleAddMoneySubmit = async (e?: React.FormEvent) => {
     if (e && e.preventDefault) e.preventDefault();
     const minRequired = mustPayToZero && amountDueToZero > 0 ? amountDueToZero : 1;
@@ -803,31 +803,38 @@ function VendorDashboardContent() {
     setIsAddingMoney(true);
     try {
       const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
-      const res = await fetch("/api/vendor/wallet", {
+      const payRes = await fetch("/api/payment/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "pay_due",
-          vendorId: vId,
-          amount: Number(addMoneyAmount),
-          method: "UPI Payment Link",
+          orderType: "wallet_penalty",
+          customAmount: Number(addMoneyAmount),
+          applicationId: vId,
+          fullName: profile?.vendorName || sessionUser?.vendorName || "Valued Partner",
+          mobile: profile?.vendorMobile || sessionUser?.vendorMobile || "9999999999",
+          email: profile?.vendorEmail || sessionUser?.vendorEmail || "support@broomboomcabs.com",
+          city: profile?.city || "India",
         }),
       });
-      const data = await res.json();
-      if (data.success && data.wallet) {
-        applyWalletState(data.wallet);
-        setShowAddMoneyModal(false);
-        setWalletNotice(
-          data.message ||
-            `Payment of ₹${Number(addMoneyAmount).toLocaleString("en-IN")} confirmed! Wallet maintained at ${formatSignedRupees(data.wallet.balance)}.`
-        );
-        setTimeout(() => setWalletNotice(null), 6000);
-      } else {
-        alert(data.error || "Failed to complete wallet payment.");
+      const payData = await payRes.json();
+      if (
+        payRes.ok &&
+        payData.success &&
+        payData.paymentSessionId &&
+        typeof window !== "undefined" &&
+        (window as any).Cashfree
+      ) {
+        const cashfree = (window as any).Cashfree({ mode: payData.mode || "sandbox" });
+        cashfree.checkout({
+          paymentSessionId: payData.paymentSessionId,
+          redirectTarget: "_self",
+        });
+        return;
       }
+      alert(payData.error || "Unable to initialize Cashfree payment. Please try again.");
     } catch (err) {
-      console.error("[WALLET PAY ERROR]", err);
-      alert("Network error while settling wallet payment.");
+      console.error("[WALLET CASHFREE ERROR]", err);
+      alert("Network error while initiating Cashfree payment.");
     } finally {
       setIsAddingMoney(false);
     }
@@ -955,6 +962,49 @@ function VendorDashboardContent() {
       }
     }
   }, [reopenBookingId, ordersList]);
+
+  // Verify Cashfree wallet penalty settlement on return
+  useEffect(() => {
+    const wp = searchParams.get("wallet_payment");
+    const orderIdParam = searchParams.get("order_id");
+    const baseAmtParam = searchParams.get("baseAmount");
+    if (wp === "verify" && orderIdParam && sessionUser) {
+      const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
+      const settleAmount = baseAmtParam ? Number(baseAmtParam) : undefined;
+      fetch("/api/vendor/wallet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "pay_due",
+          vendorId: vId,
+          amount: settleAmount,
+          cashfreeOrderId: orderIdParam,
+          paymentRef: orderIdParam,
+          method: "Cashfree Gateway",
+        }),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data.success && data.wallet) {
+            applyWalletState(data.wallet);
+            setWalletNotice(
+              data.message ||
+                `Penalty payment confirmed via Cashfree! Wallet maintained at ${formatSignedRupees(
+                  data.wallet.balance
+                )}.`
+            );
+          } else {
+            setWalletNotice(
+              data.error ||
+                "Cashfree payment was cancelled or failed. Please pay to maintain ₹0."
+            );
+          }
+          setTimeout(() => setWalletNotice(null), 7000);
+        })
+        .catch(() => {});
+      router.replace("/vendor/dashboard?tab=wallet");
+    }
+  }, [searchParams, sessionUser]);
 
   // Verify Cashfree advance payment and confirm booking only if PAID
   useEffect(() => {
@@ -1117,13 +1167,25 @@ function VendorDashboardContent() {
       const data = await res.json();
       if (data.success) {
         if (data.wallet) applyWalletState(data.wallet);
-        setOrdersList((prev) => prev.filter((o) => o.id !== cancelModalOrder.id));
+        setOrdersList((prev) =>
+          prev.filter(
+            (o) =>
+              o.id !== cancelModalOrder.id &&
+              o.bookingId !== cancelModalOrder.id &&
+              o.id !== cancelModalOrder.bookingId
+          )
+        );
         setOrderActionNotice({
           type: "info",
           message: data.message || "Booking cancelled. Clear due balance to ₹0 before next booking.",
         });
         setCancelModalOrder(null);
         setCancelReason("");
+      } else {
+        setOrderActionNotice({
+          type: "info",
+          message: data.error || "Could not cancel booking. Please try again.",
+        });
       }
     } catch (err) {
       console.error("[CANCEL ORDER ERROR]", err);
@@ -1213,12 +1275,14 @@ function VendorDashboardContent() {
   const fetchLiveOrders = useCallback(async () => {
     try {
       const vId = sessionUser?.applicationId || profile?.applicationId || "";
+      if (!vId) return;
       const pTier = plan?.tier || sessionUser?.currentPlan || "gold";
       const pin = profile?.pincode || sessionUser?.pincode || "712124";
       const city = profile?.city || sessionUser?.city || "";
 
       const res = await fetch(
-        `/api/vendor/orders?vendorId=${encodeURIComponent(vId)}&planTier=${encodeURIComponent(pTier)}&pincode=${encodeURIComponent(pin)}&city=${encodeURIComponent(city)}`
+        `/api/vendor/orders?vendorId=${encodeURIComponent(vId)}&planTier=${encodeURIComponent(pTier)}&pincode=${encodeURIComponent(pin)}&city=${encodeURIComponent(city)}`,
+        { cache: "no-store" }
       );
       const data = await res.json();
       if (data.success && Array.isArray(data.orders)) {
@@ -2252,9 +2316,27 @@ function VendorDashboardContent() {
   // SECTION 2: ORDERS (LIVE DISPATCH & ACCEPTANCE)
   // ==========================================
   const renderOrdersSection = () => {
-    const incomingOrders = ordersList.filter((o) => o.status === "incoming");
+    const incomingOrders = ordersList.filter((o: any) => {
+      if (o.status !== "incoming") return false;
+      if (o.pickupDate && /^\d{4}-\d{2}-\d{2}$/.test(String(o.pickupDate).trim())) {
+        const t = String(o.pickupTime || "").trim();
+        let time24 = "23:59:00";
+        const m = t.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+        if (m) {
+          let hh = parseInt(m[1], 10);
+          if (m[3].toUpperCase() === "PM" && hh < 12) hh += 12;
+          if (m[3].toUpperCase() === "AM" && hh === 12) hh = 0;
+          time24 = `${String(hh).padStart(2, "0")}:${m[2]}:00`;
+        }
+        const ts = Date.parse(`${String(o.pickupDate).trim()}T${time24}+05:30`);
+        if (!Number.isNaN(ts) && ts < nowTs) return false;
+      }
+      return true;
+    });
     const activeOrders = ordersList.filter((o) => o.status === "active");
-    const completedOrders = ordersList.filter((o) => o.status === "completed");
+    const completedOrders = ordersList.filter(
+      (o) => o.status === "completed" || o.status === "missed_order"
+    );
 
     function getBookingTypeBadge(bookingType: string | undefined, planTier?: string) {
       const type = (bookingType || "").toLowerCase();
@@ -2367,40 +2449,9 @@ function VendorDashboardContent() {
 
         {/* Wallet ₹0 Settlement Cycle Status Bar */}
         <div
-          className={`rounded-2xl p-4 border-2 flex flex-wrap items-center justify-between gap-3 shadow-xs ${
-            mustPayToZero
-              ? "bg-rose-50 border-rose-300 text-rose-950"
-              : walletBalance < 0
-              ? "bg-amber-50 border-amber-300 text-amber-950"
-              : "bg-emerald-50 border-emerald-300 text-emerald-950"
-          }`}
+         
         >
-          <div className="flex items-start sm:items-center gap-3">
-            <Wallet
-              className={`w-5 h-5 shrink-0 mt-0.5 sm:mt-0 ${
-                mustPayToZero
-                  ? "text-rose-600"
-                  : walletBalance < 0
-                  ? "text-amber-600"
-                  : "text-emerald-600"
-              }`}
-            />
-            <div className="space-y-0.5 text-xs">
-              <div className="font-black flex flex-wrap items-center gap-2">
-                <span>Wallet Balance: {formatSignedRupees(walletBalance)}</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-white border border-slate-300 text-slate-900">
-                  {unsettledBookingsCount}/{maxUnsettledBookings} Bookings Before ₹0 Settlement
-                </span>
-              </div>
-              <p className="text-[11px] font-medium">
-                {mustPayToZero
-                  ? `Limit of 2 unsettled bookings reached! Driver/vendor must pay ₹${amountDueToZero.toLocaleString("en-IN")} to maintain ₹0 wallet for the next booking.`
-                  : walletBalance < 0
-                  ? `${maxUnsettledBookings - unsettledBookingsCount} booking slot left before mandatory ₹0 settlement (current due: ₹${amountDueToZero.toLocaleString("en-IN")}).`
-                  : "₹0 wallet balance maintained! Ready to accept up to 2 upcoming bookings."}
-              </p>
-            </div>
-          </div>
+
 
           {amountDueToZero > 0 && (
             <button
@@ -3053,7 +3104,35 @@ function VendorDashboardContent() {
   // SECTION 5: RIDE HISTORY & INVOICES
   // ==========================================
   const renderRideHistorySection = () => {
-    const filteredRides = ridesHistoryList.filter((ride) => {
+    const missedOrderRides = ordersList
+      .filter((o: any) => o.status === "missed_order")
+      .map((o: any) => ({
+        id: o.id,
+        date: o.pickupDate || (o.createdAt ? new Date(o.createdAt).toLocaleDateString("en-IN") : "Recent"),
+        time: o.pickupTime || "15-min SLA Expired",
+        passengerName: o.passengerName || "Customer",
+        driverName: o.assignedDriver?.name || "Unassigned (SLA Missed)",
+        vehicleNumber: o.assignedDriver?.vehicleNumber || "N/A",
+        pickup: o.pickup || "-",
+        drop: o.drop || "-",
+        totalFare: o.totalFare || 0,
+        platformFee: 0,
+        gst: 0,
+        netPayout: 0,
+        status: "missed" as const,
+        penaltyDeducted: Number(o.penaltyAmount || 500),
+        penaltyReason:
+          o.missedReason ||
+          "15-min Car & Driver assignment SLA missed (-₹500 penalty deducted • Re-dispatched to other vendors)",
+        penaltyTag: o.penaltyTag || "PENALTY -₹500",
+      }));
+
+    const combinedRides = [
+      ...missedOrderRides,
+      ...ridesHistoryList.filter((r) => !missedOrderRides.some((m) => m.id === r.id)),
+    ];
+
+    const filteredRides = combinedRides.filter((ride) => {
       const matchesSearch =
         ride.id.toLowerCase().includes(rideSearch.toLowerCase()) ||
         ride.passengerName.toLowerCase().includes(rideSearch.toLowerCase()) ||
@@ -3063,7 +3142,7 @@ function VendorDashboardContent() {
 
       if (!matchesSearch) return false;
       if (rideStatusFilter === "completed") return ride.status === "completed";
-      if (rideStatusFilter === "cancelled") return ride.status === "cancelled";
+      if (rideStatusFilter === "cancelled") return ride.status === "cancelled" || ride.status === "missed";
       return true;
     });
 
@@ -3135,8 +3214,9 @@ function VendorDashboardContent() {
               No matching rides found for &ldquo;{rideSearch}&rdquo;.
             </div>
           ) : (
-            filteredRides.map((ride) => {
-              const isCancelled = ride.status === "cancelled";
+            filteredRides.map((ride: any) => {
+              const isMissed = ride.status === "missed";
+              const isCancelled = ride.status === "cancelled" || isMissed;
 
               return (
                 <div
@@ -3146,7 +3226,7 @@ function VendorDashboardContent() {
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono font-black text-xs text-slate-950 bg-slate-100 px-2.5 py-1 rounded-lg">
                         {ride.id}
                       </span>
@@ -3157,8 +3237,13 @@ function VendorDashboardContent() {
                             : "bg-emerald-100 text-emerald-800 border border-emerald-300"
                         }`}
                       >
-                        {isCancelled ? "Cancelled by Driver" : "Trip Completed"}
+                        {isMissed ? "Missing (SLA Missed)" : isCancelled ? "Cancelled by Driver" : "Trip Completed"}
                       </span>
+                      {isMissed && (
+                        <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase bg-rose-600 text-white">
+                          {ride.penaltyTag || `PENALTY -₹${ride.penaltyDeducted}`}
+                        </span>
+                      )}
                     </div>
 
                     <div className="text-xs text-slate-500 font-medium">
@@ -3506,8 +3591,11 @@ function VendorDashboardContent() {
               <div className="text-xs font-extrabold text-slate-900">
                 {profile?.vendorName || sessionUser.vendorName || "Valued Partner"}
               </div>
-              <div className="text-[10px] text-slate-500 font-mono">
-                {sessionUser.userId}
+              <div className="text-[10px] text-slate-500 font-mono flex items-center justify-end gap-1.5">
+                <span>{sessionUser.userId}</span>
+                <span className="bg-amber-100 text-amber-900 font-sans font-black px-1.5 py-0.5 rounded">
+                  ★ {vendorRating.toFixed(1)}
+                </span>
               </div>
             </div>
 
@@ -3790,42 +3878,6 @@ function VendorDashboardContent() {
                     </p>
                   </div>
                 </div>
-
-                {/* Territory Upgrade Banner (for Silver or Gold partners) */}
-                {activeCurTier !== "platinum" && (
-                  <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white rounded-3xl p-6 sm:p-7 shadow-lg border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <div className="space-y-1.5 max-w-xl">
-                      <div className="inline-flex items-center gap-1.5 bg-amber-400 text-slate-950 text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase">
-                        <Sparkles className="w-3 h-3" />
-                        Franchise Territory Upgrade
-                      </div>
-                      <h3 className="text-xl font-black tracking-tight text-white">
-                        Upgrade Your Plan: Switch to{" "}
-                        {activeCurTier === "silver"
-                          ? "Gold Partner (Exclusive District Hub)"
-                          : "Platinum Partner (Regional Master Hub)"}
-                      </h3>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        Pay the upgrade fee difference, secure guaranteed territory rights, and submit your request directly to Admin HQ for approval.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPaidTicketResult(null);
-                        setTicketError(null);
-                        setTicketSuccess(null);
-                        setRequestedPlan(activeCurTier === "silver" ? "gold" : "platinum");
-                        setShowTicketModal(true);
-                      }}
-                      className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs px-5 py-3 rounded-2xl shadow-md transition-all flex items-center gap-2 cursor-pointer self-start md:self-auto shrink-0"
-                    >
-                      <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-                      <span>Upgrade Plan &amp; Pay</span>
-                    </button>
-                  </div>
-                )}
               </div>
             )}
 
@@ -3866,10 +3918,22 @@ function VendorDashboardContent() {
                         Your registered franchise identity and territory contact parameters.
                       </p>
                     </div>
-                    <span className="text-xs text-emerald-800 font-bold bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 flex items-center gap-1">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      Verified Partner
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`text-xs font-black px-3 py-1 rounded-full border flex items-center gap-1 ${
+                          vendorRating >= 4.5
+                            ? "bg-amber-50 text-amber-900 border-amber-200"
+                            : "bg-rose-50 text-rose-800 border-rose-200"
+                        }`}
+                        title="Profile rating decreases on 15-min SLA misses and booking cancellations"
+                      >
+                        ★ {vendorRating.toFixed(1)} Rating
+                      </span>
+                      <span className="text-xs text-emerald-800 font-bold bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        Verified Partner
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -4682,9 +4746,44 @@ function VendorDashboardContent() {
         onClose={() => setSelectedResponseOrder(null)}
         onConfirmAccept={handleAcceptOrder}
         onDecline={handleDeclineOrder}
-        onOpenPayToZero={(due) => {
-          setSelectedResponseOrder(null);
-          openPayToZeroModal(due);
+        onOpenPayToZero={async (due) => {
+          const targetAmt = due && due > 0 ? Math.round(due) : amountDueToZero;
+          if (!targetAmt || targetAmt <= 0) return;
+          try {
+            const vId = sessionUser?.applicationId || profile?.applicationId || "VENDOR";
+            const payRes = await fetch("/api/payment/create-order", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                orderType: "wallet_penalty",
+                customAmount: targetAmt,
+                applicationId: vId,
+                fullName: profile?.vendorName || sessionUser?.vendorName || "Valued Partner",
+                mobile: profile?.vendorMobile || sessionUser?.vendorMobile || "9999999999",
+                email: profile?.vendorEmail || sessionUser?.vendorEmail || "support@broomboomcabs.com",
+                city: profile?.city || "India",
+              }),
+            });
+            const payData = await payRes.json();
+            if (
+              payRes.ok &&
+              payData.success &&
+              payData.paymentSessionId &&
+              typeof window !== "undefined" &&
+              (window as any).Cashfree
+            ) {
+              const cashfree = (window as any).Cashfree({ mode: payData.mode || "sandbox" });
+              cashfree.checkout({
+                paymentSessionId: payData.paymentSessionId,
+                redirectTarget: "_self",
+              });
+              return;
+            }
+            alert(payData.error || "Unable to initialize Cashfree payment. Please try again.");
+          } catch (err) {
+            console.error("[PENALTY CASHFREE REDIRECT ERROR]", err);
+            alert("Network error while redirecting to Cashfree.");
+          }
         }}
       />
 
@@ -4711,7 +4810,11 @@ function VendorDashboardContent() {
             </div>
             <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs text-rose-900 space-y-1">
               <p className="font-bold">
-                Cancellation Fee: ₹{cancelModalOrder.cancellationFee ?? 300}
+                Cancellation Fee (25% of Booking Amount): ₹
+                {(
+                  cancelModalOrder.cancellationFee ??
+                  Math.round(Number(cancelModalOrder.totalFare || cancelModalOrder.vendorPayout || 0) * 0.25)
+                ).toLocaleString("en-IN")}
               </p>
               <p>
                 This amount will be deducted from your wallet (must be paid back to ₹0 before receiving next bookings) and your profile rating (★ {vendorRating.toFixed(1)}) will decrease.

@@ -169,22 +169,7 @@ function VendorLoginForm() {
           )}
 
           {/* Optional Demo Credentials Helper */}
-          <div className="bg-amber-50/70 border border-amber-200/80 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs">
-            <div className="text-[11px]">
-              <span className="font-extrabold text-amber-950 block flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                Testing Demo Account?
-              </span>
-              <span className="font-mono text-slate-600 text-[10px]">vendor@broomboom.com</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleFillDemo("vendor@broomboom.com", "broomboom2026")}
-              className="text-[11px] font-bold text-amber-950 bg-amber-200/80 hover:bg-amber-300 border border-amber-300 px-3 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 shadow-xs"
-            >
-              Auto Fill Demo
-            </button>
-          </div>
+
 
           {/* Error Message */}
           {error && (

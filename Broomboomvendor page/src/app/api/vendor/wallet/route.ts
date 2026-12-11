@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCashfreeOrder } from "@/lib/cashfree";
 import {
   getVendorWalletState,
   settleVendorWalletPayment,
@@ -43,13 +44,29 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { action = "pay_due", vendorId, amount, paymentRef, method } = body;
+    const { action = "pay_due", vendorId, amount, paymentRef, method, cashfreeOrderId } = body;
 
     if (!vendorId || !String(vendorId).trim()) {
       return NextResponse.json(
         { success: false, error: "vendorId is required" },
         { status: 400 }
       );
+    }
+
+    if (cashfreeOrderId) {
+      const cfCheck = await getCashfreeOrder(String(cashfreeOrderId));
+      if (!cfCheck.success || cfCheck.data?.order_status !== "PAID") {
+        return NextResponse.json(
+          {
+            success: false,
+            paymentNotCompleted: true,
+            error: `Cashfree payment was not completed (status: ${
+              cfCheck.data?.order_status || "UNPAID"
+            }). Wallet balance was not cleared.`,
+          },
+          { status: 402 }
+        );
+      }
     }
 
     const current = await getVendorWalletState(String(vendorId));

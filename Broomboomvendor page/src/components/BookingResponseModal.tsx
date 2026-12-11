@@ -87,6 +87,7 @@ export default function BookingResponseModal({
   const [customPrice, setCustomPrice] = useState<string>("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeclining, setIsDeclining] = useState(false);
+  const [showPenaltyPopup, setShowPenaltyPopup] = useState(false);
 
   useEffect(() => {
     if (order) {
@@ -95,6 +96,7 @@ export default function BookingResponseModal({
       setAgreeTerms(true);
       setAgreePayment(true);
       setAgreeCngCarrier(true);
+      setShowPenaltyPopup(false);
     }
   }, [order, initialMode]);
 
@@ -102,8 +104,10 @@ export default function BookingResponseModal({
 
   const displayId = order.bookingId || order.id;
   const times = formatDateTimeLabels(order);
-  const fromCity = (order.pickupZone || order.pickup.split(",")[0] || order.pickup).trim();
-  const toCity = (order.dropZone || order.drop.split(",")[0] || order.drop).trim();
+  const pickupStr = String(order.pickup || "");
+  const dropStr = String(order.drop || "");
+  const fromCity = (order.pickupZone || pickupStr.split(",")[0] || pickupStr || "Pickup").trim();
+  const toCity = (order.dropZone || dropStr.split(",")[0] || dropStr || "Destination").trim();
   const tripSummary = `${fromCity} -> ${toCity}, ${order.bookingTypeLabel || "Outstation"} for ${order.vehicleCategory || "Sedan / Dzire or similar"}`;
   const allChecked = agreeTerms && agreePayment && agreeCngCarrier;
   const listedPrice = Math.round(Number(order.driverShare || order.vendorPayout || order.totalFare || 0));
@@ -115,8 +119,8 @@ export default function BookingResponseModal({
   const advanceAmount = computeAdvanceAmount(effectivePrice, activeTier);
 
   const handleConfirmClick = async () => {
-    if (wallet.mustPayToZero) {
-      onOpenPayToZero(wallet.amountDueToZero);
+    if (wallet.mustPayToZero || wallet.balance < 0) {
+      setShowPenaltyPopup(true);
       return;
     }
     if (!allChecked) return;
@@ -178,56 +182,27 @@ export default function BookingResponseModal({
             </div>
           )}
 
-          {/* Wallet ₹0 / 2-Booking Settlement Lock Banner */}
-          {wallet.mustPayToZero ? (
-            <div className="bg-rose-50 border-2 border-rose-400 rounded-lg p-3 space-y-2 text-rose-950">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <p className="font-black text-rose-900">
-                    2/2 Bookings Reached — Maintain ₹0 Wallet Before Next Booking
-                  </p>
-                  <p className="text-[11px] text-rose-800 leading-relaxed">
-                    Your current wallet balance is{" "}
-                    <strong className="font-black">-₹{wallet.amountDueToZero}</strong> after 2
-                    accepted bookings. Pay{" "}
-                    <strong className="font-black">₹{wallet.amountDueToZero}</strong> to restore ₹0
-                    and unlock booking <strong>#{displayId}</strong>.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenPayToZero(wallet.amountDueToZero)}
-                className="w-full py-2 px-3 bg-rose-600 hover:bg-rose-700 text-white font-black text-xs rounded shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+          <div className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-bold text-slate-700 flex items-center gap-1.5">
+              <Wallet className="w-3.5 h-3.5 text-[#105796]" />
+              Wallet:{" "}
+              <strong
+                className={
+                  wallet.balance < 0 ? "text-rose-700 font-black" : "text-emerald-700 font-black"
+                }
               >
-                <Wallet className="w-3.5 h-3.5" />
-                <span>Pay ₹{wallet.amountDueToZero} Now to Maintain ₹0</span>
-              </button>
-            </div>
-          ) : (
-            <div className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                <Wallet className="w-3.5 h-3.5 text-[#105796]" />
-                Wallet:{" "}
-                <strong
-                  className={
-                    wallet.balance < 0 ? "text-amber-700 font-black" : "text-emerald-700 font-black"
-                  }
-                >
-                  {wallet.balance < 0
-                    ? `-₹${Math.abs(wallet.balance)}`
-                    : `₹${wallet.balance}`}
-                </strong>
-              </span>
-              <span className="font-bold text-slate-700">
-                Penalty Status:{" "}
-                <strong className={wallet.balance < 0 ? "text-rose-700" : "text-emerald-700"}>
-                  {wallet.balance < 0 ? `Pay ₹${wallet.amountDueToZero} to ₹0` : "Clear (₹0)"}
-                </strong>
-              </span>
-            </div>
-          )}
+                {wallet.balance < 0
+                  ? `-₹${Math.abs(wallet.balance)}`
+                  : `₹${wallet.balance}`}
+              </strong>
+            </span>
+            <span className="font-bold text-slate-700">
+              Penalty Status:{" "}
+              <strong className={wallet.balance < 0 ? "text-rose-700" : "text-emerald-700"}>
+                {wallet.balance < 0 ? `₹${wallet.amountDueToZero} Due` : "Clear (₹0)"}
+              </strong>
+            </span>
+          </div>
 
           {/* 5-Row Booking Specification Table */}
           <div className="border border-slate-300 divide-y divide-slate-300">
@@ -510,11 +485,9 @@ export default function BookingResponseModal({
             <button
               type="button"
               onClick={handleConfirmClick}
-              disabled={isSubmitting || (!wallet.mustPayToZero && !allChecked)}
+              disabled={isSubmitting || !allChecked}
               className={`w-full sm:flex-1 py-2.5 px-4 rounded font-black text-xs uppercase tracking-wide text-white shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
-                wallet.mustPayToZero
-                  ? "bg-rose-600 hover:bg-rose-700"
-                  : showCustomPrice
+                showCustomPrice
                   ? "bg-[#0b5ed7] hover:bg-[#094db3]"
                   : "bg-[#1e7e34] hover:bg-[#19692c]"
               }`}
@@ -523,11 +496,6 @@ export default function BookingResponseModal({
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Assigning Booking...</span>
-                </>
-              ) : wallet.mustPayToZero ? (
-                <>
-                  <Wallet className="w-4 h-4" />
-                  <span>Pay ₹{wallet.amountDueToZero} to Maintain ₹0</span>
                 </>
               ) : (
                 <>
@@ -542,6 +510,47 @@ export default function BookingResponseModal({
             </button>
           </div>
         </div>
+
+        {/* Penalty Due Popup when trying to confirm with unpaid penalty */}
+        {showPenaltyPopup && (
+          <div className="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border-2 border-rose-400 space-y-4 text-center">
+              <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h4 className="text-base font-black text-slate-950">
+                  Penalty Due: ₹{wallet.amountDueToZero}
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  You have a pending penalty due of{" "}
+                  <strong className="text-rose-700 font-black">₹{wallet.amountDueToZero}</strong>{" "}
+                  in your Wallet. Please pay it to maintain ₹0 before confirming this booking.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPenaltyPopup(false);
+                    onOpenPayToZero(wallet.amountDueToZero);
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs uppercase tracking-wide flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Wallet className="w-4 h-4" />
+                  <span>Pay ₹{wallet.amountDueToZero} Now</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPenaltyPopup(false)}
+                  className="w-full py-2 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

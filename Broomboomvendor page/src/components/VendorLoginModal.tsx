@@ -25,7 +25,7 @@ export const VendorLoginModal: React.FC<VendorLoginModalProps> = ({
   isOpen,
   onClose,
   defaultPackage = "gold",
-  defaultCity = "Kolkata",
+  defaultCity = "",
 }) => {
   const router = useRouter();
 
@@ -64,7 +64,7 @@ export const VendorLoginModal: React.FC<VendorLoginModalProps> = ({
 
     const cleanName = fullName.trim();
     const cleanMobile = mobile.replace(/\D/g, "").slice(-10);
-    const cleanCity = defaultCity || "Kolkata";
+    const cleanCity = defaultCity || "";
 
     if (!cleanName || cleanName.length < 2) {
       setError("Please enter your full legal or business name.");

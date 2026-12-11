@@ -47,13 +47,22 @@ export async function POST(request: Request) {
     } = body;
 
     const isBookingAdvance = orderType === "booking_advance" && Number(body.customAmount) > 0;
+    const isWalletPenalty = orderType === "wallet_penalty" && Number(body.customAmount) > 0;
     const isUpgrade = orderType === "upgrade" || body.isUpgrade === true;
     const pkgKey = (packageId || "gold").toLowerCase();
     const pkg = PACKAGE_PRICES[pkgKey] || PACKAGE_PRICES.gold;
 
-    if (isBookingAdvance) {
-      const advAmt = Math.round(Number(body.customAmount));
-      const advOrderId = `BB_ADV_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+    if (isBookingAdvance || isWalletPenalty) {
+      const baseAmt = Math.round(Number(body.customAmount));
+      // Add 5% GST + 3% gateway charges in Cashfree only (UI shows base amount)
+      const gstCharges = Math.round(baseAmt * 0.05);
+      const gatewayCharges = Math.round(baseAmt * 0.03);
+      const cashfreeTotal = baseAmt + gstCharges + gatewayCharges;
+
+      const cfOrderId = isWalletPenalty
+        ? `BB_PEN_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`
+        : `BB_ADV_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+
       const fwdHost = request.headers.get("x-forwarded-host") || request.headers.get("host") || "";
       const fwdProto =
         request.headers.get("x-forwarded-proto") ||
@@ -62,31 +71,40 @@ export async function POST(request: Request) {
         fwdHost && !fwdHost.includes("0.0.0.0")
           ? `${fwdProto}://${fwdHost}`
           : process.env.NEXT_PUBLIC_APP_URL || "https://vendor.broomboomcabs.com";
-      const advReturnUrl = `${originUrl}/vendor/dashboard?tab=orders&booking_payment=verify&bookingId=${encodeURIComponent(
-        body.bookingId || ""
-      )}&order_id=${encodeURIComponent(advOrderId)}&proposedPrice=${encodeURIComponent(
-        body.proposedPrice || ""
-      )}`;
-      const advResult = await createCashfreeOrder({
-        orderId: advOrderId,
-        orderAmount: advAmt,
-        customerId: applicationId || mobile || `ADV_${Date.now()}`,
+
+      const cfReturnUrl = isWalletPenalty
+        ? `${originUrl}/vendor/dashboard?tab=wallet&wallet_payment=verify&order_id=${encodeURIComponent(
+            cfOrderId
+          )}&baseAmount=${encodeURIComponent(baseAmt)}`
+        : `${originUrl}/vendor/dashboard?tab=orders&booking_payment=verify&bookingId=${encodeURIComponent(
+            body.bookingId || ""
+          )}&order_id=${encodeURIComponent(cfOrderId)}&proposedPrice=${encodeURIComponent(
+            body.proposedPrice || ""
+          )}`;
+
+      const cfResult = await createCashfreeOrder({
+        orderId: cfOrderId,
+        orderAmount: cashfreeTotal,
+        customerId: applicationId || mobile || `VND_${Date.now()}`,
         customerName: fullName || "BroomBoom Partner",
         customerPhone: mobile || "9999999999",
         customerEmail: email || "support@broomboomcabs.com",
-        returnUrl: advReturnUrl,
-        orderNote: `Advance Commission for Booking #${body.bookingId || ""}`,
+        returnUrl: cfReturnUrl,
+        orderNote: isWalletPenalty
+          ? `Penalty / Wallet Clearance ₹${baseAmt} (+GST & Gateway)`
+          : `Advance Commission for Booking #${body.bookingId || ""}`,
       });
       return NextResponse.json(
         {
-          success: advResult.success,
-          orderId: advOrderId,
-          paymentSessionId: advResult.data?.paymentSessionId,
+          success: cfResult.success,
+          orderId: cfOrderId,
+          paymentSessionId: cfResult.data?.paymentSessionId,
           mode: getCashfreeMode(),
-          amount: advAmt,
-          error: advResult.error,
+          amount: cashfreeTotal,
+          baseAmount: baseAmt,
+          error: cfResult.error,
         },
-        { status: advResult.success ? 200 : 400 }
+        { status: cfResult.success ? 200 : 400 }
       );
     }
 
