@@ -305,7 +305,6 @@ function VendorDashboardContent() {
   const [maxUnsettledBookings, setMaxUnsettledBookings] = useState(2);
   const [amountDueToZero, setAmountDueToZero] = useState(0);
   const [mustPayToZero, setMustPayToZero] = useState(false);
-  const [walletFilter, setWalletFilter] = useState<"all" | "penalty" | "earnings">("all");
   const [showAddMoneyModal, setShowAddMoneyModal] = useState(false);
   const [addMoneyAmount, setAddMoneyAmount] = useState<number>(500);
   const [isAddingMoney, setIsAddingMoney] = useState(false);
@@ -1271,6 +1270,7 @@ function VendorDashboardContent() {
         .catch(() => {});
     }
   }, [sessionUser, fetchDashboardData]);
+
   // Fetch live orders for this vendor based on plan tier and registered pincode
   const fetchLiveOrders = useCallback(async () => {
     try {
@@ -1301,7 +1301,6 @@ function VendorDashboardContent() {
     }, 5000);
     return () => clearInterval(interval);
   }, [fetchLiveOrders, fetchLiveWallet]);
-
 
   const handleLogout = () => {
     if (typeof window !== "undefined") {
@@ -2275,7 +2274,7 @@ function VendorDashboardContent() {
             </div>
           </div>
 
-          {/* Recharge k liye prompt banner */}
+          {/* Recharge prompt banner */}
           <div className="bg-gradient-to-br from-amber-50 to-yellow-50 rounded-2xl p-5 border border-amber-300 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
               <h4 className="text-sm font-black text-amber-950 flex items-center gap-1.5">
@@ -2448,11 +2447,7 @@ function VendorDashboardContent() {
         </div>
 
         {/* Wallet ₹0 Settlement Cycle Status Bar */}
-        <div
-         
-        >
-
-
+        <div>
           {amountDueToZero > 0 && (
             <button
               type="button"
@@ -2742,23 +2737,6 @@ function VendorDashboardContent() {
   // SECTION 3: WALLET & PENALTY CANCELLATION LEDGER
   // ==========================================
   const renderWalletSection = () => {
-    const isDebitTxn = (txn: { type: string; amount: number }) =>
-      txn.amount < 0 || txn.type === "penalty" || txn.type === "booking_due";
-
-    const filteredTxns = walletTransactions.filter((txn) => {
-      if (walletFilter === "penalty") return isDebitTxn(txn);
-      if (walletFilter === "earnings") return !isDebitTxn(txn);
-      return true;
-    });
-
-    const totalPenalties = walletTransactions
-      .filter((t) => isDebitTxn(t))
-      .reduce((acc, t) => acc + Math.abs(t.amount), 0);
-
-    const totalCredits = walletTransactions
-      .filter((t) => !isDebitTxn(t))
-      .reduce((acc, t) => acc + Math.abs(t.amount), 0);
-
     return (
       <div className="space-y-6 animate-in fade-in duration-300">
         {/* Wallet Alert notice */}
@@ -2785,23 +2763,10 @@ function VendorDashboardContent() {
               Track live wallet balance, trip commission credits, and auto-deducted driver cancellation penalties.
             </p>
           </div>
-
-          <button
-            type="button"
-            onClick={() => openPayToZeroModal(amountDueToZero > 0 ? amountDueToZero : 500)}
-            className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs px-5 py-3 rounded-2xl shadow-md transition-all flex items-center gap-2 cursor-pointer self-start md:self-auto shrink-0"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <span>
-              {amountDueToZero > 0
-                ? `Pay ₹${amountDueToZero.toLocaleString("en-IN")} to Maintain ₹0`
-                : "Add Money to Wallet"}
-            </span>
-          </button>
         </div>
 
-        {/* 3 Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Current Wallet Balance & Pay to Maintain ₹0 Section */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-md space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-500 uppercase">Current Wallet Balance</span>
@@ -2828,176 +2793,44 @@ function VendorDashboardContent() {
               }`}
             >
               {mustPayToZero
-                ? `● Locked (${unsettledBookingsCount}/${maxUnsettledBookings} bookings used) — Pay ₹${amountDueToZero} to reach ₹0`
+                ? `● Locked (${unsettledBookingsCount}/${maxUnsettledBookings} bookings used) — Pay ₹${amountDueToZero.toLocaleString("en-IN")} to reach ₹0`
                 : `● Target ₹0 Maintained (${unsettledBookingsCount}/${maxUnsettledBookings} unsettled bookings)`}
             </span>
           </div>
 
-          <div className="bg-white rounded-3xl p-6 border border-rose-200 shadow-md space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-rose-700 uppercase">Penalty Deductions</span>
-              <AlertTriangle className="w-5 h-5 text-rose-600" />
-            </div>
-            <div className="text-3xl font-black text-rose-700">
-              -₹{totalPenalties.toLocaleString("en-IN")}
-            </div>
-            <span className="text-[11px] text-slate-500 font-medium block">
-              Driver cancellations &amp; delay penalties
-            </span>
-          </div>
-
-          <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-md space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-emerald-700 uppercase">Total Settled Credits</span>
-              <TrendingUp className="w-5 h-5 text-emerald-600" />
-            </div>
-            <div className="text-3xl font-black text-emerald-950">
-              +₹{totalCredits.toLocaleString("en-IN")}
-            </div>
-            <span className="text-[11px] text-slate-500 font-medium block">
-              Net ride earnings &amp; top-up credits
-            </span>
-          </div>
-        </div>
-
-        {/* MANDATORY PENALTY POLICY CALLOUT (As requested by user) */}
-        <div className="bg-rose-50/90 border-2 border-rose-300 rounded-3xl p-6 text-rose-950 space-y-3 shadow-md">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-            <h4 className="text-sm font-black uppercase tracking-wider text-rose-950">
-              Driver Cancellation Penalty Policy (Auto-Deducted from this Wallet)
-            </h4>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <div className="bg-white/80 p-3.5 rounded-2xl border border-rose-200 space-y-1">
-              <span className="font-black text-rose-900 block flex items-center gap-1.5">
-                <Minus className="w-3.5 h-3.5 text-rose-600" /> -₹50.00 Driver Cancellation Penalty
-              </span>
-              <p className="text-slate-700 leading-relaxed">
-                If an assigned driver cancels a booking after acceptance or refuses duty within the pickup window, <strong>₹50 is auto-deducted directly from this wallet</strong> to safeguard customer SLA.
+          <div
+            className={`rounded-3xl p-6 border shadow-md flex flex-col justify-between gap-4 ${
+              amountDueToZero > 0
+                ? "bg-amber-50/70 border-amber-300"
+                : "bg-white border-slate-200"
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-600 uppercase">
+                  {amountDueToZero > 0 ? "₹0 Baseline Settlement Due" : "Wallet Top-Up & Baseline"}
+                </span>
+                <CreditCard className="w-5 h-5 text-amber-600" />
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {amountDueToZero > 0
+                  ? `Clear your ₹${amountDueToZero.toLocaleString("en-IN")} due balance via Cashfree to restore ₹0 and keep receiving bookings.`
+                  : "Maintain ₹0 baseline wallet balance to keep receiving bookings continuously."}
               </p>
             </div>
 
-            <div className="bg-white/80 p-3.5 rounded-2xl border border-rose-200 space-y-1">
-              <span className="font-black text-rose-900 block flex items-center gap-1.5">
-                <Minus className="w-3.5 h-3.5 text-amber-600" /> -₹30.00 Late Pickup Delay Penalty
-              </span>
-              <p className="text-slate-700 leading-relaxed">
-                Delays exceeding 10 minutes past the promised customer pickup ETA result in an automatic <strong>-₹30 delay deduction</strong>.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between pt-2 border-t border-rose-200 text-xs">
-            <span className="text-rose-900 font-semibold">
-              Believe a penalty was charged in error?
-            </span>
             <button
               type="button"
-              onClick={() => {
-                setSupportCategory("penalty_dispute");
-                setActiveTab("support");
-              }}
-              className="text-rose-700 hover:text-rose-950 font-black underline cursor-pointer"
+              onClick={() => openPayToZeroModal(amountDueToZero > 0 ? amountDueToZero : 500)}
+              className="w-full sm:w-auto self-start bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs px-5 py-3 rounded-2xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
-              Dispute a Penalty Deduction &rarr;
+              <Plus className="w-4 h-4 stroke-[3]" />
+              <span>
+                {amountDueToZero > 0
+                  ? `Pay ₹${amountDueToZero.toLocaleString("en-IN")} to Maintain ₹0`
+                  : "Add Money to Wallet"}
+              </span>
             </button>
-          </div>
-        </div>
-
-        {/* Ledger Filter Tabs & Table */}
-        <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-md space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <h3 className="text-base font-black text-slate-950 flex items-center gap-2">
-              <Receipt className="w-5 h-5 text-amber-600" />
-              Wallet Transaction History
-            </h3>
-
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setWalletFilter("all")}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                  walletFilter === "all" ? "bg-white text-slate-950 shadow-xs font-black" : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                All ({walletTransactions.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setWalletFilter("penalty")}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                  walletFilter === "penalty" ? "bg-rose-50 text-rose-900 font-black shadow-xs" : "text-slate-600 hover:text-rose-700"
-                }`}
-              >
-                Penalties &amp; Booking Dues (-)
-              </button>
-              <button
-                type="button"
-                onClick={() => setWalletFilter("earnings")}
-                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                  walletFilter === "earnings" ? "bg-emerald-50 text-emerald-900 font-black shadow-xs" : "text-slate-600 hover:text-emerald-700"
-                }`}
-              >
-                Settlements &amp; Credits (+)
-              </button>
-            </div>
-          </div>
-
-          <div className="divide-y divide-slate-100">
-            {filteredTxns.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500">
-                No wallet transactions yet. Wallet starts at ₹0 baseline — accept bookings or settle dues to see live entries here.
-              </div>
-            ) : (
-            filteredTxns.map((txn) => {
-              const isPenalty = isDebitTxn(txn);
-              return (
-                <div key={txn.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div
-                      className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 mt-0.5 ${
-                        isPenalty ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"
-                      }`}
-                    >
-                      {isPenalty ? <AlertTriangle className="w-4 h-4" /> : <TrendingUp className="w-4 h-4" />}
-                    </div>
-
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-black text-slate-950">{txn.title}</span>
-                        <span className={`text-[9px] font-black px-2 py-0.5 rounded-full border ${txn.badgeColor}`}>
-                          {txn.badge}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400">Ref: {txn.refBookingId}</span>
-                      </div>
-                      <p className="text-xs text-slate-600">{txn.reason}</p>
-                      {txn.driverInvolved && (
-                        <p className="text-[11px] text-rose-800 font-bold">
-                          Driver: {txn.driverInvolved}
-                        </p>
-                      )}
-                      <span className="text-[10px] text-slate-400 font-medium block">{txn.date}</span>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0">
-                    <span
-                      className={`text-lg font-black block ${
-                        isPenalty ? "text-rose-600" : "text-emerald-700"
-                      }`}
-                    >
-                      {isPenalty ? `-₹${Math.abs(txn.amount).toLocaleString("en-IN")}` : `+₹${Math.abs(txn.amount).toLocaleString("en-IN")}`}
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      Bal: {formatSignedRupees(txn.balanceAfter)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })
-            )}
           </div>
         </div>
       </div>
